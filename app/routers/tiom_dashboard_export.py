@@ -417,6 +417,10 @@ def download_report(request: Request, payload: dict = Body(default={}), db: Sess
     workbook, count = make_workbook(dashboard)
     if count != 48:
         raise RuntimeError("TIOM KPI report definition has changed unexpectedly")
+    from app.routers.webapp import machine_utilization_data
+    from app.services.tiom_machine_utilization import workbook as append_utilization
+    utilization=machine_utilization_data(db,user,str(dashboard.get('fromDate') or ''),str(dashboard.get('toDate') or ''),str(dashboard.get('shift') or 'ALL'))
+    append_utilization(utilization,workbook)
     stream = BytesIO()
     workbook.save(stream)
     stream.seek(0)
