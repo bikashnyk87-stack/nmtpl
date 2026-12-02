@@ -532,6 +532,38 @@ async def lifespan(app):
             print("TIOM_22NOV_A_SOURCE_REVALIDATION_FAILED=" +
                   type(exc).__name__ + ": " + str(exc)[:300], flush=True)
 
+    async def _wb_internal_readonly_audit():
+        # Opt-in only; use the deployed service's existing database connection.
+        # Emit aggregate counts to private Render logs, never credentials or
+        # individual vehicle / movement records.
+        audit_from = os.getenv("TIOM_WB_AUDIT_FROM", "").strip()
+        audit_to = os.getenv("TIOM_WB_AUDIT_TO", "").strip()
+        if not audit_from or not audit_to:
+            return
+        try:
+            from app.services.tiom_wb_internal_audit import collect_wb_audit
+            result = await asyncio.to_thread(
+                collect_wb_audit, engine,
+                date.fromisoformat(audit_from), date.fromisoformat(audit_to))
+            rows = result.pop("rows")
+            print("TIOM_WB_INTERNAL_AUDIT_BEGIN=" +
+                  json.dumps({**result, "shift_rows": len(rows)}, default=str),
+                  flush=True)
+            for row in rows:
+                print("TIOM_WB_INTERNAL_AUDIT_SHIFT=" +
+                      json.dumps(row, default=str), flush=True)
+            print("TIOM_WB_INTERNAL_AUDIT_DONE=" +
+                  json.dumps({"shift_rows": len(rows),
+                              "recovery_candidates": sum(int(r["recovery_candidates"]) for r in rows),
+                              "candidate_kg": str(sum(r["candidate_kg"] for r in rows)),
+                              "source_reconciled": False}), flush=True)
+        except Exception as exc:
+            # Never log DSNs, source payloads, or exception connection details.
+            print("TIOM_WB_INTERNAL_AUDIT_FAILED=" + type(exc).__name__, flush=True)
+
+    wb_internal_audit_task = asyncio.create_task(
+        _wb_internal_readonly_audit(), name="tiom-wb-internal-readonly-audit")
+
     attendance_task = asyncio.create_task(automation_loop(), name="attendance-auto-close")
     cloud_automation_task = asyncio.create_task(automation.automation_loop(), name="cloud-integrations")
     wb_revalidation_task = asyncio.create_task(
@@ -544,6 +576,7 @@ async def lifespan(app):
         attendance_task.cancel()
         cloud_automation_task.cancel()
         wb_revalidation_task.cancel()
+        wb_internal_audit_task.cancel()
         with suppress(asyncio.CancelledError):
             await historical_despatch_task
         with suppress(asyncio.CancelledError):
@@ -552,6 +585,8 @@ async def lifespan(app):
             await cloud_automation_task
         with suppress(asyncio.CancelledError):
             await wb_revalidation_task
+        with suppress(asyncio.CancelledError):
+            await wb_internal_audit_task
 
 
 app = FastAPI(title="NMTPL Central Operations Platform", version="1.0.0-tiom2.1.0-field-hardening", lifespan=lifespan)
