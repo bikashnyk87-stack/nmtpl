@@ -66,7 +66,11 @@ def source_rows(raw, aliases, worker):
                 rejected += 1
                 continue
             physical = worker.date_value(val("physical_date"))
-            rows.append((number, vehicle, weights, day, clock, shift, physical))
+            # Keep the original material/location payload and attachment hash
+            # for source-only October recovery. Never infer from another trip.
+            payload = tuple(str(val(k) or "").strip() for k in
+                ("vehicle","matcode","matname","source_code","source_name","dest_code","dest_name"))
+            rows.append((number, vehicle, weights, day, clock, shift, physical, payload))
         return rows, rejected
     finally:
         workbook.close()
@@ -77,11 +81,11 @@ def source_contexts(rows):
     # Only infer the latter when the same raw day includes both night halves;
     # an all-after-midnight C workbook remains ambiguous for date correction.
     c_days = defaultdict(set)
-    for _, _, _, day, clock, shift, physical in rows:
+    for _, _, _, day, clock, shift, physical, *extra in rows:
         if shift == "C":
             c_days[day].add("early" if clock < time(6) else "late")
     contexts = []
-    for number, vehicle, weights, day, clock, shift, physical in rows:
+    for number, vehicle, weights, day, clock, shift, physical, *extra in rows:
         physical_day = physical or day
         ambiguous = False
         if physical is None and shift == "C" and clock < time(6):
@@ -91,7 +95,7 @@ def source_contexts(rows):
                 ambiguous = True
         at = datetime.combine(physical_day, clock, TZ)
         ctx = context_at(at)
-        contexts.append((number, vehicle, weights, day, ctx, ambiguous, at))
+        contexts.append((number, vehicle, weights, day, ctx, ambiguous, at, *extra))
     return contexts
 
 
@@ -198,7 +202,7 @@ def run_source_audit(engine, start: date, end: date, emit=print):
                     files += 1
                     for row in source_contexts(rows):
                         if start <= (row[4][0] if row[4] else row[3]) <= end:
-                            records[row[0]].append(row)
+                            records[row[0]].append((*row,digest))
                 except Exception as exc:
                     errors += 1
                     emit("TIOM_WB_SOURCE_AUDIT_FILE_ERROR="+json.dumps(
@@ -228,6 +232,11 @@ def run_source_audit(engine, start: date, end: date, emit=print):
         emit("TIOM_WB_SOURCE_AUDIT_SHIFT="+json.dumps(row,default=str))
     import os
     recovery = None
+    period_plan = None
+    if os.getenv("TIOM_WB_PERIOD_PREFLIGHT", "").strip()=="1":
+        from app.services.tiom_wb_period_preflight import inspect_period
+        period_plan = inspect_period(engine, records, start, end, database_rows)
+        emit("TIOM_WB_PERIOD_PREFLIGHT="+json.dumps(period_plan,default=str))
     if os.getenv("TIOM_WB_NOV_RECOVERY_PLAN", "1").strip() == "1" and (start,end)==(date(2026,11,1),date(2026,11,30)):
         from app.services.tiom_wb_nov_recovery import plan_nov_recovery, execute_nov_recovery
         # Only identities without an active copy need preflight. The write
@@ -245,4 +254,4 @@ def run_source_audit(engine, start: date, end: date, emit=print):
             emit("TIOM_WB_NOV_RECOVERY_EXECUTED="+json.dumps(committed,default=str))
     return {"from":start.isoformat(),"to":end.isoformat(),"messages":len(set(messages)),
             "parsed_files":files,"errors":errors,"rejected_rows":rejected,
-            "source_ids":len(records),**counts,"recovery_plan":recovery,"production_data_modified":bool(recovery and recovery.get("execution",{}).get("production_data_modified"))}
+            "source_ids":len(records),**counts,"period_preflight":period_plan,"recovery_plan":recovery,"production_data_modified":bool(recovery and recovery.get("execution",{}).get("production_data_modified"))}

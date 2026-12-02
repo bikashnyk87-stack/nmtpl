@@ -36,3 +36,21 @@ def test_replaced_candidate_and_active_duplicate_counted_once():
     assert totals["duplicate_confirmed_identity"] == 1
     assert totals["candidate_net_kg"] == W[2]
     assert shifts[0]["shift"] == "A"
+
+
+def test_recovery_master_resolution_prefers_directional_alias_and_refuses_ambiguity():
+    from app.services.tiom_wb_period_preflight import resolve_payload
+    locations={"S1":{"location_name":"Source"}, "D1":{"location_name":"Destination"},
+               "D2":{"location_name":"Destination"}}
+    aliases=[{"alias":"D","location_id":"D1","direction":"DESTINATION"}]
+    products={"P1":{"name":"Test material"}}
+    raw=("TRUCK1","","Test material","S1","","D","")
+    assert resolve_payload(raw,locations,aliases,products,[])==("S1","D1","P1")
+    aliases.append({"alias":"D","location_id":"D2","direction":"DESTINATION"})
+    assert resolve_payload(raw,locations,aliases,products,[])==("S1",None,"P1")
+
+
+def test_no_fuzzy_master_invention():
+    from app.services.tiom_wb_period_preflight import resolve_payload
+    raw=("TRUCK1","","Material unknown","S1","","D1","")
+    assert resolve_payload(raw,{},[],{},[])==(None,None,None)
