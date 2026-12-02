@@ -650,6 +650,7 @@ def _ingest_single_shift_xlsx(content, filename, cfg, message_id):
         if merged:
             audit(db,"WB_EMAIL_REVISION_MERGED","wb_import_batch",batch.batch_id,merged)
         else:
+            canonicalize_wb_rows(db,new_wb_rows,sync_masters=True)
             batch.status = "CONFIRMED"
             batch.confirmed_at = now_local()
         db.flush()
