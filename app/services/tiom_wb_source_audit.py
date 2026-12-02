@@ -89,8 +89,9 @@ def source_contexts(rows):
                 physical_day += timedelta(days=1)
             elif not any("late" in halves for halves in c_days.values()):
                 ambiguous = True
-        ctx = context_at(datetime.combine(physical_day, clock, TZ))
-        contexts.append((number, vehicle, weights, day, ctx, ambiguous))
+        at = datetime.combine(physical_day, clock, TZ)
+        ctx = context_at(at)
+        contexts.append((number, vehicle, weights, day, ctx, ambiguous, at))
     return contexts
 
 
@@ -225,6 +226,17 @@ def run_source_audit(engine, start: date, end: date, emit=print):
     counts, shifts = classify_source(records, database_rows)
     for row in shifts:
         emit("TIOM_WB_SOURCE_AUDIT_SHIFT="+json.dumps(row,default=str))
+    import os
+    recovery = None
+    if os.getenv("TIOM_WB_NOV_RECOVERY_PLAN", "1").strip() == "1" and (start,end)==(date(2026,11,1),date(2026,11,30)):
+        from app.services.tiom_wb_nov_recovery import plan_nov_recovery
+        # Only identities without an active copy need preflight. The plan
+        # rechecks them against a new read-only database snapshot.
+        active_ids={r["movement_no"] for r in database_rows if r["status"]=="CONFIRMED"}
+        recovery = plan_nov_recovery(engine, {n:r for n,r in records.items() if n not in active_ids})
+        for shift in recovery.pop("shifts"):
+            emit("TIOM_WB_NOV_RECOVERY_SHIFT="+json.dumps(shift,default=str))
+        emit("TIOM_WB_NOV_RECOVERY_PLAN="+json.dumps(recovery,default=str))
     return {"from":start.isoformat(),"to":end.isoformat(),"messages":len(set(messages)),
             "parsed_files":files,"errors":errors,"rejected_rows":rejected,
-            "source_ids":len(records),**counts,"production_data_modified":False}
+            "source_ids":len(records),**counts,"recovery_plan":recovery,"production_data_modified":False}
