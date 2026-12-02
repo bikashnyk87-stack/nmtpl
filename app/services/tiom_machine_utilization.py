@@ -63,7 +63,7 @@ def summarize(slots,kind):
     scheduled=sum((s["scheduled"] for s in slots),ZERO)
     trips=sum(s["trips"] for s in slots)
     mt=sum((s["mt"] for s in slots),ZERO)
-    coverage=all(s["wb_complete"] and s.get("attribution_complete",True) for s in slots) and bool(slots)
+    coverage=bool(slots) and (kind=="Dozer" or all(s["wb_complete"] and s.get("attribution_complete",True) for s in slots))
     production_ok=kind!="Dozer" and coverage
     observed=bool(slots) and kind!="Dozer" and (coverage or trips>0)
     hour_status="Not recorded" if not known else ("Recorded" if complete else "Partial")
@@ -266,7 +266,7 @@ def snapshot(db,start,end,shifts,search="",now=None):
                   "wb_complete":(d,sh) in active and b<=now}
             per[sh].append(slot);all_slots[kind][sh].append(slot)
         flat=[s for sh in shifts for s in per[sh]]
-        if not flat and not e.active:continue
+        if not flat and (not e.active or not any(assigned(mid,d) or legacy(mid,d) for d in days)):continue
         groups[kind].append({"machineId":mid,"label":label,"type":e.type,"searchLabel":search_label,
             "siteStatus":"TIOM" if any(assigned(mid,d) for d in days) else ("TIOM activity" if any(k[0]==mid for k in evidence) else "Site unassigned"),
             "shifts":{sh:summarize(per[sh],kind) for sh in shifts},"total":summarize(flat,kind)})
