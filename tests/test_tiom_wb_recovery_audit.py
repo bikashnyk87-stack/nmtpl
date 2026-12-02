@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, datetime, timezone
 from decimal import Decimal
 from types import SimpleNamespace
 
@@ -30,7 +30,7 @@ def test_recovery_candidates_and_global_duplicate_guard():
             db.add(WbMovement(movement_key=key, batch_id=batch, operating_date=day,
                 shift=shift, movement_no=number, vehicle_raw="TRUCK",
                 tare_kg=Decimal("10000"), gross_kg=Decimal("50000"),
-                net_kg=Decimal("40000"), row_status="VALID"))
+                net_kg=Decimal("40000"), weigh_at=datetime(2026,11,4,7,tzinfo=timezone.utc), row_status="VALID"))
         db.flush()
         result = audit_period(db, day, day)
         assert [x["movement_no"] for x in result["recovery_candidates"]] == ["101"]
