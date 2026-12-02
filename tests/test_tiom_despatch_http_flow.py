@@ -148,3 +148,37 @@ def test_non_admin_rejected_for_trip_mutation():
     finally:
         mod.get_user, mod.require, mod.csrf = old
         engine.dispose()
+
+
+def test_dashboard_pending_images_follow_selected_dates():
+    api, engine, old = client()
+    try:
+        with Session(engine) as db:
+            for key, day, status in (
+                ("old", date(2026, 10, 26), "NEEDS_REVIEW"),
+                ("current", date(2026, 12, 1), "NEEDS_REVIEW"),
+                ("reviewed", date(2026, 12, 1), "VERIFIED"),
+                ("undated", None, "NEEDS_REVIEW"),
+            ):
+                db.add(mod.DespatchDocument(
+                    id=key, report_date=day, filename=key+".jpeg",
+                    media_type="image/jpeg", sha256=key.ljust(64, "0"),
+                    image_data=b"test", review_status=status,
+                ))
+            db.commit()
+        for start, end, expected in (
+            ("2026-10-26", "2026-10-26", 1),
+            ("2026-12-01", "2026-12-01", 1),
+            ("2026-12-02", "2026-12-02", 0),
+            ("2026-10-26", "2026-12-01", 2),
+        ):
+            r = api.get("/api/tiom/despatch/dashboard", params={
+                "from_date": start, "to_date": end})
+            assert r.status_code == 200, r.text
+            assert r.json()["totals"]["imagesReview"] == expected
+        r = api.get("/api/tiom/despatch/images")
+        assert r.status_code == 200
+        assert {row["id"] for row in r.json()} == {"old", "current", "reviewed", "undated"}
+    finally:
+        mod.get_user, mod.require, mod.csrf = old
+        engine.dispose()
