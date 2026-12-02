@@ -515,7 +515,8 @@ def dashboard(request: Request, from_date: date = date(2026, 10, 1),
                  .where(active).group_by(DespatchTrip.report_date).order_by(DespatchTrip.report_date)
              )]
     unreviewed = db.scalar(select(func.count()).select_from(DespatchDocument)
-                            .where(DespatchDocument.review_status == "NEEDS_REVIEW"))
+                            .where(DespatchDocument.review_status == "NEEDS_REVIEW",
+                                   DespatchDocument.report_date.between(from_date, to_date)))
     cancelled = db.scalar(select(func.count()).select_from(DespatchTrip)
                           .where(base & (DespatchTrip.status == "CANCELLED")))
     return {"period": {"from": from_date.isoformat(), "to": to_date.isoformat()},
