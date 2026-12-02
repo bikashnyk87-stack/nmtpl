@@ -20,7 +20,7 @@ def test_utilization_wb_hmr_and_attribution():
                 ("WL-01","LOADER","LOADING"),("DZ-01","DOZER","AUXILIARY"),("OTHER","TIPPER","TRANSPORT")]])
         db.flush()
         for mid in ("DT-01","EX-01","WL-01","DZ-01"):
-            db.add(EquipmentSiteAssignment(machine_id=mid,site_id="TIOM",effective_from=d,active=True))
+            if mid!="DZ-01":db.add(EquipmentSiteAssignment(machine_id=mid,site_id="TIOM",effective_from=d,active=True))
         db.add(EquipmentSiteAssignment(machine_id="OTHER",site_id="KOCP",effective_from=d,active=True))
         for sh in ("A","B","C"):
             db.add(WbImportBatch(batch_id=sh,operating_date=d,shift=sh,file_name=sh,
@@ -52,8 +52,12 @@ def test_utilization_wb_hmr_and_attribution():
         assert x["groups"]["Excavator"][0]["total"]["tonnes"]==44
         assert x["groups"]["Loader"][0]["total"]["hours"] is None
         assert x["groups"]["Dozer"][0]["total"]["trips"] is None
+        assert x["summary"]["Dozer"]["fleet"]==1
+        assert x["groups"]["Loader"][0]["total"]["hours"] is None
         w=workbook(x)
         assert "Machine Utilization" in w.sheetnames
+        assert len(w.active.merged_cells.ranges)>10
+        assert w.active.max_column<=27
         assert any(c.value=="DT-01" for c in w.active["A"])
         one=snapshot(db,d,d,["A"],now=end)
         assert one["shifts"]==["A"]
@@ -66,7 +70,7 @@ def test_overlap_and_partial_hours():
     base={"hours":Decimal(2),"scheduled":Decimal(8),"trips":2,"mt":Decimal(90),"bd":Decimal(0),
         "activities":set(),"working":True,"wb_complete":True}
     r=summarize([base,{**base,"hours":None}],"Tripper")
-    assert r["hours"] is None and r["tph"] is None and r["utilization"] is None
+    assert r["hours"]==2 and r["hourStatus"]=="Partial" and r["tph"] is None and r["utilization"] is None
     assert r["knownHours"]==2 and r["payload"]==45
 
 def test_frontend_wiring_and_export():
