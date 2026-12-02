@@ -261,9 +261,9 @@
   };
   window.buildNav=function(){
     const modules=arr(S.boot.user.modules),management=!!S.boot.user.isManagement;
-    const menu=[['HOME','Overview'],['DASHBOARD','Dashboard'],['PRODUCTION','Production'],['MIS','MIS Reports'],['WB','Weighbridge'],
+    const menu=[['HOME','Overview'],['DASHBOARD','Dashboard'],['MACHINE_UTILIZATION','Machine Utilization'],['PRODUCTION','Production'],['MIS','MIS Reports'],['WB','Weighbridge'],
       ['HSD','HSD'],['DRILL','Drilling'],['MECHANICAL','Mechanical'],['MASTERS','Masters'],['VOLVO','VOLVO / GPS'],['USERS','Users']];
-    const granted={HOME:true,DASHBOARD:modules.includes('DASHBOARD'),PRODUCTION:modules.includes('PRODUCTION'),
+    const granted={HOME:true,DASHBOARD:modules.includes('DASHBOARD'),MACHINE_UTILIZATION:modules.includes('DASHBOARD'),PRODUCTION:modules.includes('PRODUCTION'),
       MIS:modules.includes('PRODUCTION'),WB:modules.includes('WB'),HSD:modules.includes('HSD'),
       DRILL:modules.includes('PRODUCTION'),MECHANICAL:management||modules.includes('MECHANICAL'),
       MASTERS:modules.includes('MASTERS'),VOLVO:management||modules.includes('DASHBOARD'),USERS:management};
