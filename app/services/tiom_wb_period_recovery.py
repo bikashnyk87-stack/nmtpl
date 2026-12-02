@@ -199,8 +199,7 @@ def apply_period_recovery(db,records):
         raw,code,name,sc,sn,dc,dn=payload
         b=target(slot)
         key=f"{b.batch_id}:PERIOD:{sha256(n.encode()).hexdigest()[:32]}"
-        if db.get(WbMovement,key):
-            raise ValueError("Recovery movement key collision")
+        # Deterministic primary key; a collision rolls back the whole transaction.
         ids=vehicle_candidates[vehicle]
         vehicle_id=next(iter(ids)) if len(ids)==1 else None
         w=WbMovement(movement_key=key,batch_id=b.batch_id,operating_date=slot[0],
