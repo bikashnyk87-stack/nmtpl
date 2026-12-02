@@ -265,6 +265,18 @@ def run_source_audit(engine, start: date, end: date, emit=print):
         except ValueError as exc:
             emit("TIOM_WB_PERIOD_RECOVERY_BLOCKED="+str(exc))
             raise
+    master_execution = None
+    if os.getenv("TIOM_WB_MASTER_RECOVERY_APPLY","").strip():
+        from app.services.tiom_wb_master_recovery import TOKEN, execute_master_recovery
+        from app.services.tiom_wb_period_recovery import START, END
+        if os.getenv("TIOM_WB_MASTER_RECOVERY_APPLY").strip()!=TOKEN or (start,end)!=(START,END):
+            raise ValueError("Invalid explicit master recovery activation")
+        try:
+            master_execution=execute_master_recovery(engine,records)
+            emit("TIOM_WB_MASTER_RECOVERY_EXECUTED="+json.dumps(master_execution,default=str))
+        except ValueError as exc:
+            emit("TIOM_WB_MASTER_RECOVERY_BLOCKED="+str(exc))
+            raise
     return {"from":start.isoformat(),"to":end.isoformat(),"messages":len(set(messages)),
             "parsed_files":files,"errors":errors,"rejected_rows":rejected,
-            "source_ids":len(records),**counts,"period_preflight":period_plan,"period_execution":period_execution,"recovery_plan":recovery,"production_data_modified":bool((period_execution or {}).get("production_data_modified") or (recovery and recovery.get("execution",{}).get("production_data_modified")))}
+            "source_ids":len(records),**counts,"period_preflight":period_plan,"period_execution":period_execution,"master_execution":master_execution,"recovery_plan":recovery,"production_data_modified":bool((master_execution or {}).get("production_data_modified") or (period_execution or {}).get("production_data_modified") or (recovery and recovery.get("execution",{}).get("production_data_modified")))}
