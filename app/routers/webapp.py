@@ -2876,6 +2876,7 @@ def confirm_wb_batch(db,user,p):
     else:
         if confirmation_conflicts(db,incoming):
             raise HTTPException(409,'Duplicate or missing WB Movement No. Existing records retained; reconcile source identities.')
+        canonicalize_wb_rows(db,incoming,sync_masters=True)
         batch.status='CONFIRMED'; batch.confirmed_at=now_local(); db.flush()
     result=auto_reconcile(db,batch.operating_date,batch.shift)
     # Re-validate saved WB-linked MIS rows when the authoritative import is

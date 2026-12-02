@@ -63,6 +63,22 @@ def merge_revision(db, preview, prior, incoming):
     canonical = {r.movement_key: db.get(TiomWbCanonical,r.movement_key) for r in add}
     if any(c is None for c in canonical.values()):
         return {"ok":False,"reason":"Source preview has missing canonical mapping"}
+    # Only after revision identity checks succeed, sync the validated new rows.
+    if add:
+        from app.services.tiom_location_erp import _lock_wb_canonicalization
+        from app.services.tiom_wb_master_sync import sync_products
+        _lock_wb_canonicalization(db)
+        mapped=sync_products(db, add)
+        for row in add:
+            pair=(str(row.material_code or ""),str(row.material_name or ""))
+            if pair not in mapped:
+                continue
+            c=canonical[row.movement_key]
+            c.material_id=mapped[pair]
+            missing=[label for label,value in (("SOURCE",c.source_location_id),
+                ("DESTINATION",c.destination_location_id),("MATERIAL",c.material_id)) if not value]
+            c.mapping_status="UNMAPPED_"+"_".join(missing) if missing else "OK"
+        db.flush()
     # Build before writing. Original preview remains for lineage; never
     # overwrite source hash or existing confirmed movement keys.
     copies = []
