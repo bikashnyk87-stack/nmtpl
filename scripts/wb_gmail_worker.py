@@ -404,10 +404,10 @@ def _ingest_single_shift_xlsx(content, filename, cfg, message_id):
             WbImportBatch.operating_date == operating_date,
             WbImportBatch.shift == shift,
             WbImportBatch.file_hash == digest,
-            WbImportBatch.status.in_(["PREVIEW", "CONFIRMED"]),
+            WbImportBatch.status.in_(["PREVIEW", "CONFIRMED", "MERGED"]),
         )))
         confirmed_same = next(
-            (batch for batch in existing_same if batch.status == "CONFIRMED"),
+            (batch for batch in existing_same if batch.status in {"CONFIRMED", "MERGED"}),
             None,
         )
         if confirmed_same:
@@ -422,34 +422,22 @@ def _ingest_single_shift_xlsx(content, filename, cfg, message_id):
                 "archive": str(archive),
                 "message": "Exact WB file is already confirmed in SQL; no rows were inserted.",
             }
-        # Never let a subsequent email silently supersede a manually or
-        # previously confirmed WB shift. A different workbook needs explicit
-        # source review, even when every new row passes validation.
+        # Revisions are parsed as independent previews. Only a lossless merge
+        # can add rows; existing active keys and source hashes stay intact.
         prior_confirmed = list(db.scalars(select(WbImportBatch).where(
             WbImportBatch.operating_date == operating_date,
             WbImportBatch.shift == shift,
             WbImportBatch.status == "CONFIRMED",
         )))
-        if prior_confirmed:
+        if len(prior_confirmed) > 1:
             archive = archive_bytes(content, filename, operating_date, shift, digest)
             audit(db, "WB_EMAIL_REVISION_HELD", "wb_import_batch",
-                  prior_confirmed[0].batch_id, {
-                      "gmail_message_id": message_id,
-                      "incoming_file": filename,
-                      "incoming_file_hash": digest,
-                      "operating_date": str(operating_date),
-                      "shift": shift,
-                      "existing_confirmed_batches": [b.batch_id for b in prior_confirmed],
-                  })
+                  prior_confirmed[0].batch_id, {"reason":"Multiple confirmed batches",
+                  "incoming_file_hash":digest,"gmail_message_id":message_id})
             db.commit()
-            return {
-                "outcome": "REVIEW_REQUIRED",
-                "batch_id": prior_confirmed[0].batch_id,
-                "date": operating_date.isoformat(),
-                "shift": shift,
-                "archive": str(archive),
-                "message": "Different WB file for already confirmed shift; kept existing records unchanged. Manual source review required.",
-            }
+            return {"outcome":"REVIEW_REQUIRED","batch_id":prior_confirmed[0].batch_id,
+                    "date":operating_date.isoformat(),"shift":shift,"archive":str(archive),
+                    "message":"Multiple active batches; source reconciliation required."}
         for old_preview in existing_same:
             if old_preview.status == "PREVIEW":
                 old_preview.status = "REPLACED"
@@ -642,8 +630,14 @@ def _ingest_single_shift_xlsx(content, filename, cfg, message_id):
             WbImportBatch.status == "CONFIRMED",
         )))
         from app.services.tiom_wb_recovery_audit import confirmation_conflicts
-        conflicts = confirmation_conflicts(db, new_wb_rows)
-        if prior or conflicts:
+        from app.services.tiom_wb_revision_merge import merge_revision
+        merged = None
+        if prior:
+            merged = merge_revision(db, batch, prior, new_wb_rows)
+            conflicts = [] if merged["ok"] else [merged]
+        else:
+            conflicts = confirmation_conflicts(db, new_wb_rows)
+        if conflicts:
             audit(db, "WB_CONFIRMATION_INTEGRITY_HELD", "wb_import_batch",
                   batch.batch_id, {"existing_batches": [b.batch_id for b in prior],
                                    "movement_conflicts": conflicts})
@@ -652,10 +646,12 @@ def _ingest_single_shift_xlsx(content, filename, cfg, message_id):
                     "date": operating_date.isoformat(), "shift": shift,
                     "valid": valid, "review": review,
                     "archive": str(archive), "movement_conflicts": conflicts,
-                    "message": "Different WB file for already confirmed shift or movement conflict; existing records retained. Source reconciliation required."}
-
-        batch.status = "CONFIRMED"
-        batch.confirmed_at = now_local()
+                    "message": "Existing WB movements retained; source reconciliation required."}
+        if merged:
+            audit(db,"WB_EMAIL_REVISION_MERGED","wb_import_batch",batch.batch_id,merged)
+        else:
+            batch.status = "CONFIRMED"
+            batch.confirmed_at = now_local()
         db.flush()
         reconciliation = auto_reconcile(db, operating_date, shift)
         audit(db, "WB_EMAIL_CONFIRM", "wb_import_batch", batch.batch_id, {
@@ -678,6 +674,7 @@ def _ingest_single_shift_xlsx(content, filename, cfg, message_id):
             "unmapped_vehicles": sorted(unmapped_vehicles),
             "archive": str(archive),
             "reconciliation": reconciliation,
+            "revision_merge": merged,
             "message": (
                 f"WB auto-confirmed: {valid} VALID / {review} REVIEW; "
                 f"{reconciliation['matched']} matched, "
