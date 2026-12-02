@@ -391,7 +391,7 @@ def _lock_wb_canonicalization(db: Session) -> None:
         db.execute(text("SELECT pg_advisory_xact_lock(14243, 8231)"))
 
 
-def canonicalize_wb_rows(db: Session, rows: list[WbMovement]) -> dict[str, TiomWbCanonical]:
+def canonicalize_wb_rows(db: Session, rows: list[WbMovement], *, sync_masters: bool = False) -> dict[str, TiomWbCanonical]:
     _lock_wb_canonicalization(db)
     out = {}
     ensure_location_master_roles(db)
@@ -399,6 +399,9 @@ def canonicalize_wb_rows(db: Session, rows: list[WbMovement]) -> dict[str, TiomW
     source_cache: dict[str, str | None] = {}
     destination_cache: dict[str, str | None] = {}
     material_cache: dict[tuple[str, str], str | None] = {}
+    if sync_masters:
+        from app.services.tiom_wb_master_sync import sync_products
+        material_cache.update(sync_products(db, rows))
     for wb in rows:
         out[wb.movement_key] = canonicalize_wb(
             db, wb,
