@@ -229,14 +229,20 @@ def run_source_audit(engine, start: date, end: date, emit=print):
     import os
     recovery = None
     if os.getenv("TIOM_WB_NOV_RECOVERY_PLAN", "1").strip() == "1" and (start,end)==(date(2026,11,1),date(2026,11,30)):
-        from app.services.tiom_wb_nov_recovery import plan_nov_recovery
-        # Only identities without an active copy need preflight. The plan
-        # rechecks them against a new read-only database snapshot.
+        from app.services.tiom_wb_nov_recovery import plan_nov_recovery, execute_nov_recovery
+        # Only identities without an active copy need preflight. The write
+        # path is explicitly opt-in and repeats the check under a shared lock.
         active_ids={r["movement_no"] for r in database_rows if r["status"]=="CONFIRMED"}
-        recovery = plan_nov_recovery(engine, {n:r for n,r in records.items() if n not in active_ids})
+        missing_records={n:r for n,r in records.items() if n not in active_ids}
+        recovery = plan_nov_recovery(engine, missing_records)
         for shift in recovery.pop("shifts"):
             emit("TIOM_WB_NOV_RECOVERY_SHIFT="+json.dumps(shift,default=str))
         emit("TIOM_WB_NOV_RECOVERY_PLAN="+json.dumps(recovery,default=str))
+        if os.getenv("TIOM_WB_NOV_RECOVERY_APPLY","").strip()=="NOV2026-1757-73176560":
+            committed=execute_nov_recovery(engine,missing_records)
+            committed.pop("shifts",None)
+            recovery["execution"]=committed
+            emit("TIOM_WB_NOV_RECOVERY_EXECUTED="+json.dumps(committed,default=str))
     return {"from":start.isoformat(),"to":end.isoformat(),"messages":len(set(messages)),
             "parsed_files":files,"errors":errors,"rejected_rows":rejected,
-            "source_ids":len(records),**counts,"recovery_plan":recovery,"production_data_modified":False}
+            "source_ids":len(records),**counts,"recovery_plan":recovery,"production_data_modified":bool(recovery and recovery.get("execution",{}).get("production_data_modified"))}

@@ -24,7 +24,7 @@ from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
 from openpyxl import load_workbook
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, func
 
 from app.db import SessionLocal
 from app.models import (
@@ -386,6 +386,8 @@ def _ingest_single_shift_xlsx(content, filename, cfg, message_id):
     except Exception as exc:
         raise ValueError("Unable to read XLSX file.") from exc
     with SessionLocal() as db:
+        from app.services.tiom_wb_recovery_audit import lock_wb_import
+        lock_wb_import(db)
         ensure_wb_header_mapping(db)
         # Use the same DB-backed WB header mapping/sheet detection as the
         # working manual/base-server WB upload. This supports aliases,
@@ -402,10 +404,10 @@ def _ingest_single_shift_xlsx(content, filename, cfg, message_id):
             WbImportBatch.operating_date == operating_date,
             WbImportBatch.shift == shift,
             WbImportBatch.file_hash == digest,
-            WbImportBatch.status.in_(["PREVIEW", "CONFIRMED"]),
+            WbImportBatch.status.in_(["PREVIEW", "CONFIRMED", "MERGED"]),
         )))
         confirmed_same = next(
-            (batch for batch in existing_same if batch.status == "CONFIRMED"),
+            (batch for batch in existing_same if batch.status in {"CONFIRMED", "MERGED"}),
             None,
         )
         if confirmed_same:
@@ -420,34 +422,22 @@ def _ingest_single_shift_xlsx(content, filename, cfg, message_id):
                 "archive": str(archive),
                 "message": "Exact WB file is already confirmed in SQL; no rows were inserted.",
             }
-        # Never let a subsequent email silently supersede a manually or
-        # previously confirmed WB shift. A different workbook needs explicit
-        # source review, even when every new row passes validation.
+        # Revisions are parsed as independent previews. Only a lossless merge
+        # can add rows; existing active keys and source hashes stay intact.
         prior_confirmed = list(db.scalars(select(WbImportBatch).where(
             WbImportBatch.operating_date == operating_date,
             WbImportBatch.shift == shift,
             WbImportBatch.status == "CONFIRMED",
         )))
-        if prior_confirmed:
+        if len(prior_confirmed) > 1:
             archive = archive_bytes(content, filename, operating_date, shift, digest)
             audit(db, "WB_EMAIL_REVISION_HELD", "wb_import_batch",
-                  prior_confirmed[0].batch_id, {
-                      "gmail_message_id": message_id,
-                      "incoming_file": filename,
-                      "incoming_file_hash": digest,
-                      "operating_date": str(operating_date),
-                      "shift": shift,
-                      "existing_confirmed_batches": [b.batch_id for b in prior_confirmed],
-                  })
+                  prior_confirmed[0].batch_id, {"reason":"Multiple confirmed batches",
+                  "incoming_file_hash":digest,"gmail_message_id":message_id})
             db.commit()
-            return {
-                "outcome": "REVIEW_REQUIRED",
-                "batch_id": prior_confirmed[0].batch_id,
-                "date": operating_date.isoformat(),
-                "shift": shift,
-                "archive": str(archive),
-                "message": "Different WB file for already confirmed shift; kept existing records unchanged. Manual source review required.",
-            }
+            return {"outcome":"REVIEW_REQUIRED","batch_id":prior_confirmed[0].batch_id,
+                    "date":operating_date.isoformat(),"shift":shift,"archive":str(archive),
+                    "message":"Multiple active batches. Manual source review required."}
         for old_preview in existing_same:
             if old_preview.status == "PREVIEW":
                 old_preview.status = "REPLACED"
@@ -491,7 +481,9 @@ def _ingest_single_shift_xlsx(content, filename, cfg, message_id):
 
             issues = []
             warnings = []
-            move = str(value("move") or rno).strip()
+            move = str(value("move") or "").strip()
+            if not move:
+                issues.append("WB Movement No missing")
             row_day = date_value(value("date"))
             raw_shift = str(value("shift") or "").strip().upper()[:1]
 
@@ -630,20 +622,36 @@ def _ingest_single_shift_xlsx(content, filename, cfg, message_id):
                 "message": f"WB loaded as PREVIEW only: {valid} VALID / {review} REVIEW.",
             }
 
-        # Atomic replacement: only once the incoming file has passed validation.
+        # Recheck at confirmation: a concurrent or routed import may have
+        # confirmed the shift since the initial read. Never supersede it here.
         prior = list(db.scalars(select(WbImportBatch).where(
             WbImportBatch.operating_date == operating_date,
             WbImportBatch.shift == shift,
             WbImportBatch.status == "CONFIRMED",
         )))
-        for old in prior:
-            keys = list(db.scalars(select(WbMovement.movement_key).where(WbMovement.batch_id == old.batch_id)))
-            if keys:
-                db.execute(delete(LoadWbMatch).where(LoadWbMatch.movement_key.in_(keys)))
-            old.status = "REPLACED"
-
-        batch.status = "CONFIRMED"
-        batch.confirmed_at = now_local()
+        from app.services.tiom_wb_recovery_audit import confirmation_conflicts
+        from app.services.tiom_wb_revision_merge import merge_revision
+        merged = None
+        if prior:
+            merged = merge_revision(db, batch, prior, new_wb_rows)
+            conflicts = [] if merged["ok"] else [merged]
+        else:
+            conflicts = confirmation_conflicts(db, new_wb_rows)
+        if conflicts:
+            audit(db, "WB_CONFIRMATION_INTEGRITY_HELD", "wb_import_batch",
+                  batch.batch_id, {"existing_batches": [b.batch_id for b in prior],
+                                   "movement_conflicts": conflicts})
+            db.commit()
+            return {"outcome": "REVIEW_REQUIRED", "batch_id": batch.batch_id,
+                    "date": operating_date.isoformat(), "shift": shift,
+                    "valid": valid, "review": review,
+                    "archive": str(archive), "movement_conflicts": conflicts,
+                    "message": "Existing WB movements retained; source reconciliation required."}
+        if merged:
+            audit(db,"WB_EMAIL_REVISION_MERGED","wb_import_batch",batch.batch_id,merged)
+        else:
+            batch.status = "CONFIRMED"
+            batch.confirmed_at = now_local()
         db.flush()
         reconciliation = auto_reconcile(db, operating_date, shift)
         audit(db, "WB_EMAIL_CONFIRM", "wb_import_batch", batch.batch_id, {
@@ -666,6 +674,7 @@ def _ingest_single_shift_xlsx(content, filename, cfg, message_id):
             "unmapped_vehicles": sorted(unmapped_vehicles),
             "archive": str(archive),
             "reconciliation": reconciliation,
+            "revision_merge": merged,
             "message": (
                 f"WB auto-confirmed: {valid} VALID / {review} REVIEW; "
                 f"{reconciliation['matched']} matched, "
@@ -724,15 +733,15 @@ def _mixed_shift_make_subset(ws, header_row, selected_rows):
 def _mixed_shift_existing_movement(db, operating_date, shift, movement_no):
     if operating_date is None or not shift or not movement_no:
         return None
+    # Global identity check. A movement already confirmed under another shift
+    # must be reconciled, never inserted as a second confirmed transaction.
     return db.scalar(
         select(WbMovement)
         .join(WbImportBatch, WbMovement.batch_id == WbImportBatch.batch_id)
         .where(
-            WbMovement.operating_date == operating_date,
-            WbMovement.shift == shift,
-            WbMovement.movement_no == movement_no,
+            func.trim(WbMovement.movement_no) == str(movement_no).strip(),
             WbImportBatch.status == "CONFIRMED",
-        )
+        ).limit(1)
     )
 
 
@@ -774,6 +783,8 @@ def _mixed_shift_append_missing_rows(rows, idx, filename, message_id, cfg):
         }
         try:
             with SessionLocal() as db:
+                from app.services.tiom_wb_recovery_audit import lock_wb_import
+                lock_wb_import(db)
                 definition = db.get(ShiftMaster, target_shift)
                 if not definition or not definition.active:
                     raise ValueError(f"Shift {target_shift} is not active in Shift Master.")
@@ -784,13 +795,17 @@ def _mixed_shift_append_missing_rows(rows, idx, filename, message_id, cfg):
                 prepared = []
 
                 for rno, row in shift_rows:
-                    move = str(_mixed_shift_row_value(row, idx, "move") or rno).strip()
+                    move = str(_mixed_shift_row_value(row, idx, "move") or "").strip()
+                    if not move:
+                        summary["errors"].append(f"{target_shift}: row {rno} missing WB Movement No")
+                        continue
                     vehicle_raw = str(_mixed_shift_row_value(row, idx, "vehicle") or "").strip()
                     row_day = date_value(_mixed_shift_row_value(row, idx, "date"))
                     clock = clock_value(_mixed_shift_row_value(row, idx, "time"))
-                    op_day = _mixed_shift_operating_date(
-                        row_day, target_shift, clock, definition
-                    )
+                    physical_day = date_value(_mixed_shift_row_value(row, idx, "physical_date")) or row_day
+                    resolved = context_at(datetime.combine(physical_day, clock, TZ)) if physical_day and clock else None
+                    op_day = resolved[0] if resolved and resolved[1] == target_shift else None
+                    dated_definition = definition_for_day(op_day, definition) if op_day else definition
 
                     if _mixed_shift_existing_movement(
                         db, op_day, target_shift, move
@@ -804,7 +819,7 @@ def _mixed_shift_append_missing_rows(rows, idx, filename, message_id, cfg):
                     if op_day is None:
                         issues.append("Movement Date missing/invalid")
 
-                    weigh_at = wb_weigh_at(op_day, definition, clock) if op_day else None
+                    weigh_at = wb_weigh_at(op_day, dated_definition, clock) if op_day else None
                     if not weigh_at:
                         issues.append(f"GW Created Time does not belong to Shift {target_shift}")
 
@@ -1025,6 +1040,15 @@ def ingest_xlsx(content, filename, cfg, message_id):
     with SessionLocal() as db:
         ensure_wb_header_mapping(db)
         ws, header_row, idx, header_diag = find_wb_sheet(wb, db)
+        # SAP GW Created On is the physical calendar date, while Movement Date
+        # can be the operating date for the entire overnight shift.
+        from app.services.wb_mapping import norm_header
+        header = next(ws.iter_rows(min_row=header_row,max_row=header_row,values_only=True))
+        idx = dict(idx)
+        for col,value in enumerate(header):
+            if norm_header(value) == norm_header("GW Created On"):
+                idx["physical_date"] = col
+                break
         if ws.max_row > 25000 or ws.max_column > 150:
             raise ValueError(
                 "WB Excel sheet exceeds the safe 25,000-row / 150-column "
@@ -1066,7 +1090,8 @@ def ingest_xlsx(content, filename, cfg, message_id):
             raw_counts[raw_code] += 1
         clock = clock_value(_mixed_shift_row_value(row, idx, "time"))
         movement_day = date_value(_mixed_shift_row_value(row, idx, "date"))
-        time_code = shift_from_clock(clock, movement_day)
+        physical_day = date_value(_mixed_shift_row_value(row, idx, "physical_date"))
+        time_code = shift_from_clock(clock, physical_day or movement_day)
         effective_code = time_code or raw_code
 
         row_list = list(row)
@@ -1146,7 +1171,7 @@ def ingest_xlsx(content, filename, cfg, message_id):
         cfg,
         message_id,
     )
-    if result.get("outcome") == "REVIEW_REQUIRED" and "already confirmed shift" in str(result.get("message", "")):
+    if result.get("outcome") == "REVIEW_REQUIRED":
         # A mixed-shift source differing from a confirmed manual upload is
         # held in full. Do not append its secondary rows into other confirmed
         # shifts before the source revision is approved.

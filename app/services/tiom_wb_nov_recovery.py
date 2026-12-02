@@ -10,12 +10,13 @@ from decimal import Decimal
 from hashlib import sha256
 import json
 
-from sqlalchemy import select, text
+from sqlalchemy import select, text, func
 from sqlalchemy.orm import Session
 from app.models import WbImportBatch, WbMovement, AuditLog
 from app.services.wb_mapping import norm_vehicle
 from app.services.time_context import TZ
 
+RECOVERY_MARKER = "TIOM_WB_NOV_RECOVERY_COMPLETE"
 EXPECTED_COUNT = 1757
 EXPECTED_KG = Decimal("73176560")
 START, END = date(2026,11,1), date(2026,11,30)
@@ -131,7 +132,19 @@ def apply_nov_recovery(db, records):
     plan, summary=build_plan(db,records)
     if not summary["matches_expected"] or summary["blocked"]:
         raise ValueError("November source recovery preflight does not match expected verified set")
+    from app.site_models import TiomWbCanonical
+    # All original source rows and existing confirmed rows remain immutable.
+    # Clone their existing canonical mappings instead of altering any masters.
+    canon={}
+    original_keys=[w.movement_key for n,w,b,at,key in plan]
+    for offset in range(0,len(original_keys),500):
+        for c in db.scalars(select(TiomWbCanonical).where(
+                TiomWbCanonical.movement_key.in_(original_keys[offset:offset+500]))):
+            canon[c.movement_key]=c
+    if len(canon)!=len(set(original_keys)):
+        raise ValueError("Historical WB canonical mapping missing; no recovery applied")
     copies=[]
+    canonical_copies=[]
     before={}
     for n,w,b,at,key in plan:
         before.setdefault(b.batch_id,{"valid_rows":b.valid_rows,"review_rows":b.review_rows})
@@ -142,6 +155,11 @@ def apply_nov_recovery(db, records):
             gross_kg=w.gross_kg,net_kg=w.net_kg,weigh_at=at,row_status="VALID",
             issue="SOURCE_VERIFIED_NOV2026_RECOVERY")
         copies.append(new)
+        c=canon[w.movement_key]
+        canonical_copies.append(TiomWbCanonical(movement_key=key,
+            source_location_id=c.source_location_id,destination_location_id=c.destination_location_id,
+            material_id=c.material_id,mapping_status=c.mapping_status,
+            normalized_at=c.normalized_at))
         db.add(AuditLog(created_at=datetime.now(timezone.utc),actor="SYSTEM",
             action="TIOM_WB_NOV_SOURCE_RECOVERY",entity="wb_movement",entity_id=key,
             detail=json.dumps({"original_key":w.movement_key,"original_batch":w.batch_id,
@@ -162,9 +180,49 @@ def apply_nov_recovery(db, records):
             detail=json.dumps({"before":old,"after":{"valid_rows":b.valid_rows,
                      "review_rows":b.review_rows}})))
     db.flush()
-    from app.services.tiom_location_erp import canonicalize_wb_rows
-    canonicalize_wb_rows(db,copies)
-    # Existing historical MIS links are not reassigned by approximate weight.
-    # The canonical WB report sees the appended rows immediately.
+    db.add_all(canonical_copies)
+    db.flush()
+    # Verify the exact recovered identities and tonnage within the same
+    # transaction. No commit on a single discrepancy.
+    recovered_count=0
+    recovered_kg=Decimal(0)
+    keys=[c.movement_key for c in copies]
+    for offset in range(0,len(keys),500):
+        count,kg=db.execute(select(func.count(),func.coalesce(func.sum(WbMovement.net_kg),0))
+            .join(WbImportBatch,WbMovement.batch_id==WbImportBatch.batch_id)
+            .where(WbMovement.movement_key.in_(keys[offset:offset+500]),
+                   WbImportBatch.status=="CONFIRMED",WbMovement.row_status=="VALID")).one()
+        recovered_count+=int(count)
+        recovered_kg+=kg
+    if recovered_count!=EXPECTED_COUNT or recovered_kg!=EXPECTED_KG:
+        raise ValueError("Post-write recovery parity failed; rollback required")
+    db.add(AuditLog(created_at=datetime.now(timezone.utc),actor="SYSTEM",
+        action=RECOVERY_MARKER,entity="wb_import_batch",entity_id="NOV2026",
+        detail=json.dumps({"count":recovered_count,"kg":str(recovered_kg),
+            "target_batches":before,"preserved_originals":True},default=str)))
+    db.flush()
     summary["production_data_modified"]=True
+    summary["verified_added_count"]=recovered_count
+    summary["verified_added_kg"]=str(recovered_kg)
     return summary
+
+
+def execute_nov_recovery(engine, records):
+    """Explicitly enabled single transaction; roll back on any exception."""
+    if engine.dialect.name!="postgresql":
+        raise ValueError("Production execution requires PostgreSQL")
+    with Session(engine) as db:
+        with db.begin():
+            db.execute(text("SET LOCAL statement_timeout = '90s'"))
+            db.execute(text("SET LOCAL lock_timeout = '10s'"))
+            db.execute(text("SELECT pg_advisory_xact_lock(7304001)"))
+            name=db.execute(text("SELECT current_database()")).scalar_one()
+            if name!="nmtpl_tiom_bridge":
+                raise ValueError("Unexpected recovery database")
+            prior=db.scalar(select(AuditLog).where(
+                AuditLog.action==RECOVERY_MARKER,AuditLog.entity_id=="NOV2026").limit(1))
+            if prior:
+                return {"already_applied":True,"production_data_modified":False}
+            result=apply_nov_recovery(db,records)
+        # Only return success after the context manager commits.
+        return result
