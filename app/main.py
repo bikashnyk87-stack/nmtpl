@@ -564,6 +564,24 @@ async def lifespan(app):
     wb_internal_audit_task = asyncio.create_task(
         _wb_internal_readonly_audit(), name="tiom-wb-internal-readonly-audit")
 
+    async def _wb_source_readonly_audit():
+        start = os.getenv("TIOM_WB_SOURCE_AUDIT_FROM", "").strip()
+        end = os.getenv("TIOM_WB_SOURCE_AUDIT_TO", "").strip()
+        if not start or not end:
+            return
+        await asyncio.sleep(15)
+        try:
+            from app.services.tiom_wb_source_audit import run_source_audit
+            result = await asyncio.to_thread(
+                run_source_audit, engine, date.fromisoformat(start),
+                date.fromisoformat(end), lambda line: print(line, flush=True))
+            print("TIOM_WB_SOURCE_AUDIT_DONE="+json.dumps(result,default=str),flush=True)
+        except Exception as exc:
+            print("TIOM_WB_SOURCE_AUDIT_FAILED="+type(exc).__name__,flush=True)
+
+    wb_source_audit_task = asyncio.create_task(
+        _wb_source_readonly_audit(), name="tiom-wb-source-readonly-audit")
+
     attendance_task = asyncio.create_task(automation_loop(), name="attendance-auto-close")
     cloud_automation_task = asyncio.create_task(automation.automation_loop(), name="cloud-integrations")
     wb_revalidation_task = asyncio.create_task(
@@ -577,6 +595,7 @@ async def lifespan(app):
         cloud_automation_task.cancel()
         wb_revalidation_task.cancel()
         wb_internal_audit_task.cancel()
+        wb_source_audit_task.cancel()
         with suppress(asyncio.CancelledError):
             await historical_despatch_task
         with suppress(asyncio.CancelledError):
@@ -587,6 +606,8 @@ async def lifespan(app):
             await wb_revalidation_task
         with suppress(asyncio.CancelledError):
             await wb_internal_audit_task
+        with suppress(asyncio.CancelledError):
+            await wb_source_audit_task
 
 
 app = FastAPI(title="NMTPL Central Operations Platform", version="1.0.0-tiom2.1.0-field-hardening", lifespan=lifespan)
