@@ -2759,6 +2759,8 @@ def wb_monitor(db, user, options=None):
 async def wb_upload(request: Request, operatingDate: str = Form(...), shift: str = Form(...), file: UploadFile = File(...), db: Session = Depends(get_db)):
     csrf(request); user=get_user(db,request); require(user,'WB')
     day,sh,definition=context(db,user,operatingDate,shift); open_shift(db,day,sh); lock(db)
+    from app.services.tiom_shift_schedule import definition_for_day
+    definition=definition_for_day(day,definition)
     content=await file.read()
     if len(content)>15*1024*1024: raise HTTPException(413,'WB file is larger than 15 MB.')
     digest=hashlib.sha256(content).hexdigest()
@@ -2793,7 +2795,8 @@ async def wb_upload(request: Request, operatingDate: str = Form(...), shift: str
     new_wb_rows=[]
     for rno,row in enumerate(ws.iter_rows(min_row=header_row+1,values_only=True),header_row+1):
         if not any(v not in (None,'') for v in row): continue
-        issues=[]; advisories=[]; move=str(row_value(row,idx,'move') or rno).strip(); vehicle_raw=str(row_value(row,idx,'vehicle') or '').strip()
+        issues=[]; advisories=[]; move=str(row_value(row,idx,'move') or '').strip(); vehicle_raw=str(row_value(row,idx,'vehicle') or '').strip()
+        if not move: issues.append('WB Movement No missing')
         if not vehicle_raw: issues.append('Vehicle Number missing')
         row_day=_date_value(row_value(row,idx,'date')) if idx.get('date') is not None else day
         raw_shift=str(row_value(row,idx,'shift') or '').strip().upper()
@@ -2812,6 +2815,7 @@ async def wb_upload(request: Request, operatingDate: str = Form(...), shift: str
         if net is None and gross is not None and gross>=tare: net=gross-tare
         gross = gross if gross is not None else Decimal('0')
         if gross<=0 or net is None or net<=0 or gross<tare: issues.append('Invalid tare/gross/net weight')
+        elif abs(gross-tare-net)>Decimal('5'): issues.append('Gross-Tare differs from Net by more than 5 kg')
 
         source=location_resolver.resolve(row_value(row,idx,'source_code'),row_value(row,idx,'source_name'),'SOURCE')
         dest=location_resolver.resolve(row_value(row,idx,'dest_code'),row_value(row,idx,'dest_name'),'DESTINATION')
@@ -2850,17 +2854,29 @@ async def wb_upload(request: Request, operatingDate: str = Form(...), shift: str
 
 
 def confirm_wb_batch(db,user,p):
-    require(user,'WB'); batch=db.get(WbImportBatch,str(p.get('batchId') or ''))
+    require(user,'WB'); lock(db); batch=db.get(WbImportBatch,str(p.get('batchId') or ''))
     if not batch: raise HTTPException(404,'WB batch not found.')
     require(user,shift=batch.shift); open_shift(db,batch.operating_date,batch.shift)
     if batch.status=='CONFIRMED': return {'ok':True,'message':'WB batch already confirmed.',**wb_desk(db,user,batch.operating_date,batch.shift)}
     if batch.valid_rows<=0: raise HTTPException(409,'Cannot confirm a WB batch with zero VALID trips.')
     prior=list(db.scalars(select(WbImportBatch).where(WbImportBatch.operating_date==batch.operating_date,WbImportBatch.shift==batch.shift,WbImportBatch.status=='CONFIRMED')))
-    for old in prior:
-        keys=list(db.scalars(select(WbMovement.movement_key).where(WbMovement.batch_id==old.batch_id)))
-        if keys: db.execute(delete(LoadWbMatch).where(LoadWbMatch.movement_key.in_(keys)))
-        old.status='REPLACED'
-    batch.status='CONFIRMED'; batch.confirmed_at=now_local(); db.flush()
+    # Do not replace the confirmed batch or delete any existing WB links.
+    if batch.status=='MERGED':
+        return {'ok':True,'message':'WB revision already merged.',**wb_desk(db,user,batch.operating_date,batch.shift)}
+    if batch.status!='PREVIEW':
+        raise HTTPException(409,'Only a WB preview can be confirmed.')
+    from app.services.tiom_wb_recovery_audit import confirmation_conflicts
+    incoming=list(db.scalars(select(WbMovement).where(WbMovement.batch_id==batch.batch_id)))
+    if prior:
+        from app.services.tiom_wb_revision_merge import merge_revision
+        merged=merge_revision(db,batch,prior,incoming)
+        if not merged['ok']:
+            raise HTTPException(409,'Existing confirmed WB movements retained. '+merged['reason'])
+        audit(db,user,'WB_REVISION_MERGED','wb_import_batch',batch.batch_id,merged)
+    else:
+        if confirmation_conflicts(db,incoming):
+            raise HTTPException(409,'Duplicate or missing WB Movement No. Existing records retained; reconcile source identities.')
+        batch.status='CONFIRMED'; batch.confirmed_at=now_local(); db.flush()
     result=auto_reconcile(db,batch.operating_date,batch.shift)
     # Re-validate saved WB-linked MIS rows when the authoritative import is
     # refreshed; superseded links are flagged, not reassigned to another trip.
