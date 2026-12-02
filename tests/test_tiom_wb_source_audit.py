@@ -161,3 +161,46 @@ def test_dynamic_sap_master_is_additive_idempotent_and_never_fuzzy():
         sync_products(db,rows)
         assert len(list(db.scalars(select(AuditLog).where(AuditLog.action=="WB_MASTER_PRODUCT_CREATED"))))==1
         db.commit()
+
+
+def test_verified_master_exception_recovery_uses_same_engine(monkeypatch):
+    from datetime import date, datetime, timezone
+    from decimal import Decimal
+    from sqlalchemy import create_engine, select
+    from sqlalchemy.orm import Session
+    from app.db import Base
+    from app.models import WbImportBatch, WbMovement, AuditLog, Product, Location
+    from app.site_models import TiomWbCanonical
+    from app.services import tiom_wb_master_recovery as m
+    from app.services.tiom_wb_period_recovery import digest_missing
+    from app.services.time_context import TZ
+    day=date(2026,10,25)
+    at=datetime(2026,10,25,9,tzinfo=TZ)
+    weights=tuple(map(Decimal,("20000","60000","40000")))
+    payload=("DT1",m.MATERIAL_CODE,"Fines 0-10 mm+62%-65%FeScr.Thakurani",
+             m.SOURCE_CODE,m.SOURCE_CODE,m.DEST_CODE,m.DEST_CODE)
+    records={"123":[("123","DT1",weights,day,(day,"A"),False,at,payload,"a"*64)]}
+    monkeypatch.setattr(m,"EXPECTED",1)
+    monkeypatch.setattr(m,"EXPECTED_KG",Decimal("40000"))
+    monkeypatch.setattr(m,"EXPECTED_DIGEST",digest_missing(records))
+    engine=create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    with Session(engine) as db:
+        db.add(WbImportBatch(batch_id="active",operating_date=day,shift="A",
+            file_name="source.xlsx",file_hash="a"*64,status="CONFIRMED",
+            confirmed_at=at,valid_rows=0,review_rows=0))
+        db.add(AuditLog(actor="SYSTEM",action=m.FIRST_MARKER,entity="wb_import_batch",
+            entity_id="period",created_at=datetime.now(timezone.utc)))
+        db.commit()
+        result=m.apply_master_recovery(db,records)
+        assert result["restored"]==1
+        assert Decimal(result["restored_kg"])==Decimal("40000")
+        row=db.scalar(select(WbMovement))
+        c=db.get(TiomWbCanonical,row.movement_key)
+        assert c.mapping_status=="OK"
+        assert c.material_id==m.MATERIAL_CODE
+        assert db.get(Product,m.MATERIAL_CODE).name==payload[2]
+        assert db.get(Location,c.source_location_id).location_name==m.SOURCE_CODE
+        assert db.get(Location,c.destination_location_id).location_name==m.DEST_CODE
+        assert db.get(WbImportBatch,"active").valid_rows==1
+        db.commit()
