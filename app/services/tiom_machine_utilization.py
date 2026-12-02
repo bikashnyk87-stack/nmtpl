@@ -6,7 +6,7 @@ from io import BytesIO
 from sqlalchemy import select, or_
 from app.models import Equipment, VehicleAlias, WbMovement, WbImportBatch, EquipmentAttendance
 from app.site_models import (EquipmentSiteAssignment, SiteAssetMeter, TiomMisReport,
-    TiomMisTripRow, TiomMisTripDetail, TiomMisReconciliation, TiomSourceDeployment)
+    TiomMisTripRow, TiomMisTripDetail, TiomMisReconciliation, TiomSourceDeployment, TiomWbCanonical)
 from app.maintenance_models import MaintenanceBreakdown
 from app.services.wb_mapping import norm_vehicle
 from app.services.tiom_shift_schedule import times_for_day
@@ -63,19 +63,25 @@ def summarize(slots,kind):
     scheduled=sum((s["scheduled"] for s in slots),ZERO)
     trips=sum(s["trips"] for s in slots)
     mt=sum((s["mt"] for s in slots),ZERO)
-    coverage=all(s["wb_complete"] for s in slots) and bool(slots)
+    coverage=all(s["wb_complete"] and s.get("attribution_complete",True) for s in slots) and bool(slots)
     production_ok=kind!="Dozer" and coverage
+    observed=bool(slots) and kind!="Dozer" and (coverage or trips>0)
+    hour_status="Not recorded" if not known else ("Recorded" if complete else "Partial")
     bd=sum((s["bd"] for s in slots),ZERO)
     # No inferred zero hours, idle hours, or TPH on a partial HMR denominator.
-    return {"trips":trips if kind!="Dozer" and slots else None,
-        "tonnes":number(mt) if kind!="Dozer" and slots else None,
-        "hours":number(hrs) if complete else None,"knownHours":number(hrs) if known else None,
+    return {"trips":trips if observed else None,
+        "tonnes":number(mt) if observed else None,
+        "hours":number(hrs) if known else None,"knownHours":number(hrs) if known else None,
+        "hourStatus":hour_status,"productionComplete":coverage,
         "scheduledHours":number(scheduled),"hmrKnown":len(known),"hmrExpected":len(slots),
         "tph":number(mt/hrs) if complete and production_ok and hrs>0 else None,
         "payload":number(mt/trips) if kind!="Dozer" and trips else None,
         "utilization":number(100*hrs/scheduled) if complete and scheduled>0 else None,
         "reportedBreakdownHours":number(bd) if slots else None,
         "workingShifts":sum(1 for s in slots if (s["hours"] is not None and s["hours"]>0) or s["trips"]>0 or s["working"]),
+        "availableShifts":sum(1 for s in slots if s.get("available",False)),
+        "idleShifts":sum(1 for s in slots if s.get("idle",False)),
+        "breakdownShifts":sum(1 for s in slots if s.get("breakdown",False)),
         "activities":sorted({v for s in slots for v in s["activities"]}),
         "status":"No shift due" if not slots else ("HMR pending" if not complete else ("WB coverage pending" if kind!="Dozer" and not coverage else "Recorded"))}
 
@@ -102,6 +108,10 @@ def snapshot(db,start,end,shifts,search="",now=None):
         return any(a.site_id=="TIOM" and a.effective_from<=day and (a.effective_to is None or day<=a.effective_to) for a in assignments[mid])
     def elsewhere(mid,day):
         return any(a.site_id!="TIOM" and a.effective_from<=day and (a.effective_to is None or day<=a.effective_to) for a in assignments[mid])
+    # Active legacy equipment without a site assignment must remain visible;
+    # mark it unassigned rather than inventing a site master record.
+    def legacy(mid,day):
+        return equipment[mid].active and not assigned(mid,day) and not elsewhere(mid,day)
     meters={}
     evidence=set()
     for m in db.scalars(scope(SiteAssetMeter).where(SiteAssetMeter.site_id=="TIOM",SiteAssetMeter.meter_type=="HMR")):
@@ -112,11 +122,18 @@ def snapshot(db,start,end,shifts,search="",now=None):
         key=(a.machine_id,a.operating_date,a.shift)
         attendance[key]=a
         if a.machine_id in equipment and not elsewhere(a.machine_id,a.operating_date):evidence.add(key)
+    reports=defaultdict(set)
+    for rep in db.scalars(scope(TiomMisReport).where(TiomMisReport.status=="SUBMITTED")):
+        key=(rep.vehicle_id,rep.operating_date,rep.shift);evidence.add(key)
+        if rep.opening_hmr is not None and rep.closing_hmr is not None:
+            reports[key].add((rep.opening_hmr,rep.closing_hmr))
     activities=defaultdict(set)
+    deployments=defaultdict(list)
     for a in db.scalars(scope(TiomSourceDeployment).where(TiomSourceDeployment.active.is_(True))):
         key=(a.machine_id,a.operating_date,a.shift)
         activities[key].add(str(a.activity or "Deployment")+" · "+str(a.source_location_id or ""))
         evidence.add(key)
+        deployments[(a.operating_date,a.shift,a.source_location_id)].append(a)
     batches=defaultdict(list)
     for b in db.scalars(scope(WbImportBatch).where(WbImportBatch.status=="CONFIRMED",WbImportBatch.confirmed_at.is_not(None))):
         batches[(b.operating_date,b.shift)].append(b)
@@ -165,18 +182,40 @@ def snapshot(db,start,end,shifts,search="",now=None):
             TiomMisReport.shift.in_(shifts),TiomMisReport.status=="SUBMITTED",
             TiomMisReconciliation.wb_movement_key.is_not(None))):
         if rec.wb_movement_key in wb:linked[rec.wb_movement_key].append((rec,rep,detail))
+    canon={}
+    keys=list(wb)
+    for i in range(0,len(keys),5000):
+        for c in db.scalars(select(TiomWbCanonical).where(TiomWbCanonical.movement_key.in_(keys[i:i+5000]))):
+            canon[c.movement_key]=c
+    pending_slots=set()
     for key,w in wb.items():
-        links=linked[key]
-        if len(links)!=1:
-            issues["WB loading machine not uniquely linked"]+=1;continue
-        rec,rep,detail=links[0];mid=detail.machine_id
-        if ((rep.operating_date,rep.shift)!=(w.operating_date,w.shift)
-                or rec.match_status!="MATCHED" or mid not in equipment
-                or category(equipment[mid]) not in ("Loader","Excavator")
-                or elsewhere(mid,w.operating_date)
-                or (rep.vehicle_id!=w.vehicle_id and rep.vehicle_id not in alias[norm_vehicle(w.vehicle_raw)])):
-            issues["WB loading link incomplete or conflicting"]+=1;continue
-        add(mid,w)
+        links=linked[key];mid=None
+        if len(links)==1:
+            rec,rep,detail=links[0];candidate=detail.machine_id
+            if ((rep.operating_date,rep.shift)==(w.operating_date,w.shift)
+                    and rec.match_status=="MATCHED" and candidate in equipment
+                    and category(equipment[candidate]) in ("Loader","Excavator")
+                    and not elsewhere(candidate,w.operating_date)
+                    and (rep.vehicle_id==w.vehicle_id or rep.vehicle_id in alias[norm_vehicle(w.vehicle_raw)])):
+                mid=candidate
+        # Only use unambiguous whole-shift source deployment when no MIS link
+        # exists; never overwrite a conflicting MIS link or infer from gross time.
+        if mid is None and not links and key in canon:
+            ds=deployments[(w.operating_date,w.shift,canon[key].source_location_id)]
+            a,b=windows[(w.operating_date,w.shift)]
+            possible={d.machine_id for d in ds if d.machine_id in equipment
+                and category(equipment[d.machine_id]) in ("Loader","Excavator")
+                and not elsewhere(d.machine_id,w.operating_date)
+                and str(d.activity or "").upper() in ("LOADING","EXCAVATION")}
+            whole={d.machine_id for d in ds if d.machine_id in possible
+                and (d.from_at is None or aware(d.from_at)<=a)
+                and (d.to_at is None or aware(d.to_at)>=b)}
+            if len(possible)==1 and possible==whole:
+                mid=next(iter(whole));issues["WB attributed by unique source deployment"]+=1
+        if mid is None:
+            issues["WB loading attribution pending"]+=1
+            pending_slots.add((w.operating_date,w.shift))
+        else:add(mid,w)
     # Clip and union overlapping reported mechanical intervals per shift.
     breakdown=defaultdict(list)
     if windows:
@@ -194,15 +233,16 @@ def snapshot(db,start,end,shifts,search="",now=None):
     query=str(search or "").strip().casefold()
     for mid,e in sorted(equipment.items()):
         kind=category(e)
-        eligible=any(assigned(mid,d) for d in days) or any(key[0]==mid for key in evidence)
+        eligible=any(assigned(mid,d) or legacy(mid,d) for d in days) or any(key[0]==mid for key in evidence)
         if not eligible:continue
-        label=" · ".join(dict.fromkeys(str(v) for v in (mid,e.door_no,e.vehicle_no) if v))
-        if query and query not in (" "+label+" "+str(e.type)).casefold():continue
+        label=str(e.door_no or mid)
+        search_label=" ".join(str(v or "") for v in (mid,e.door_no,e.vehicle_no,e.type))
+        if query and query not in search_label.casefold():continue
         per=defaultdict(list)
         for (d,sh),(a,b) in windows.items():
             key=(mid,d,sh)
             if elsewhere(mid,d) and not assigned(mid,d):continue
-            if not assigned(mid,d) and key not in evidence:continue
+            if not assigned(mid,d) and not legacy(mid,d) and key not in evidence:continue
             if not e.active and key not in evidence:continue
             scheduled=Decimal(str((b-a).total_seconds()))/3600
             hours=usage(meters.get(key),scheduled)
@@ -211,15 +251,24 @@ def snapshot(db,start,end,shifts,search="",now=None):
                 class Meter:pass
                 mm=Meter();mm.usage=att.run_meter;mm.opening_reading=att.opening_meter;mm.closing_reading=att.closing_meter
                 hours=usage(mm,scheduled)
+            if hours is None and len(reports[key])==1:
+                op,cl=next(iter(reports[key]));delta=Decimal(cl)-Decimal(op)
+                if ZERO<=delta<=scheduled:hours=delta
+            if len(reports[key])>1:issues["Conflicting MIS HMR readings"]+=1
             p=production[key]
             slot={"hours":hours,"scheduled":scheduled,"trips":p["trips"],"mt":p["mt"],
                   "bd":union_hours(breakdown[key]),"activities":activities[key],
                   "working":bool(att and att.status=="PRESENT" and att.condition=="WORKING"),
+                  "available":bool(att and att.status=="PRESENT" and att.condition=="WORKING"),
+                  "idle":bool(att and att.status=="PRESENT" and str(att.condition or "").upper() in ("IDLE","STANDBY")),
+                  "breakdown":bool(breakdown[key] or (att and str(att.condition or "").upper() in ("BREAKDOWN","BD"))),
+                  "attribution_complete":kind=="Tripper" or (d,sh) not in pending_slots,
                   "wb_complete":(d,sh) in active and b<=now}
             per[sh].append(slot);all_slots[kind][sh].append(slot)
         flat=[s for sh in shifts for s in per[sh]]
-        if not flat:continue
-        groups[kind].append({"machineId":mid,"label":label,"type":e.type,
+        if not flat and not e.active:continue
+        groups[kind].append({"machineId":mid,"label":label,"type":e.type,"searchLabel":search_label,
+            "siteStatus":"TIOM" if any(assigned(mid,d) for d in days) else ("TIOM activity" if any(k[0]==mid for k in evidence) else "Site unassigned"),
             "shifts":{sh:summarize(per[sh],kind) for sh in shifts},"total":summarize(flat,kind)})
     summary={kind:{"fleet":len(groups[kind]),
         "shifts":{sh:summarize(all_slots[kind][sh],kind) for sh in shifts},
@@ -227,10 +276,10 @@ def snapshot(db,start,end,shifts,search="",now=None):
     return {"fromDate":str(start),"toDate":str(end),"shifts":list(shifts),"groups":groups,
         "summary":summary,"issues":dict(issues),"confirmedSlots":len(active),
         "expectedSlots":len(windows),"notes":[
-        "Tripper trips/MT: valid confirmed WB only. Loader/excavator: actual WB MT attributed by exact submitted same-shift MIS links, not total mine production.",
-        "Working hours: central HMR, then explicit attendance HMR. Missing or invalid HMR stays pending; TPH and utilization require complete hours.",
+        "Tripper trips/MT: valid confirmed WB only. Loader/excavator: actual WB MT from exact submitted MIS links or a unique whole-shift source deployment. Pending attribution is not zero production.",
+        "Working hours: central HMR, explicit attendance HMR, then consistent submitted MIS HMR. Recorded partial hours are shown; TPH and utilization require complete evidence.",
         "Utilization = verified HMR hours / selected scheduled shift hours. Reported breakdown is recorded interval overlap; unrecorded downtime and idle time are not inferred.",
-        "Fleet includes effective TIOM assignments and legacy machines with TIOM period evidence; other-site machines excluded. All values respect selected permitted shifts."]}
+        "Fleet includes TIOM assignments, TIOM period evidence and active unassigned legacy assets, marked Site unassigned; other-site machines excluded. Available/idle/breakdown counts are recorded machine-shifts, not inferred."]}
 
 METRICS={"Tripper":[("trips","Trips"),("tonnes","MT"),("hours","Hrs"),("tph","TPH"),("payload","Payload MT"),("utilization","Util %")],
          "Loader":[("trips","Trips"),("tonnes","MT"),("hours","Hrs"),("tph","TPH"),("utilization","Util %")],
