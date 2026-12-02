@@ -437,7 +437,7 @@ def _ingest_single_shift_xlsx(content, filename, cfg, message_id):
             db.commit()
             return {"outcome":"REVIEW_REQUIRED","batch_id":prior_confirmed[0].batch_id,
                     "date":operating_date.isoformat(),"shift":shift,"archive":str(archive),
-                    "message":"Multiple active batches; source reconciliation required."}
+                    "message":"Multiple active batches. Manual source review required."}
         for old_preview in existing_same:
             if old_preview.status == "PREVIEW":
                 old_preview.status = "REPLACED"
@@ -802,9 +802,10 @@ def _mixed_shift_append_missing_rows(rows, idx, filename, message_id, cfg):
                     vehicle_raw = str(_mixed_shift_row_value(row, idx, "vehicle") or "").strip()
                     row_day = date_value(_mixed_shift_row_value(row, idx, "date"))
                     clock = clock_value(_mixed_shift_row_value(row, idx, "time"))
-                    op_day = _mixed_shift_operating_date(
-                        row_day, target_shift, clock, definition
-                    )
+                    physical_day = date_value(_mixed_shift_row_value(row, idx, "physical_date")) or row_day
+                    resolved = context_at(datetime.combine(physical_day, clock, TZ)) if physical_day and clock else None
+                    op_day = resolved[0] if resolved and resolved[1] == target_shift else None
+                    dated_definition = definition_for_day(op_day, definition) if op_day else definition
 
                     if _mixed_shift_existing_movement(
                         db, op_day, target_shift, move
@@ -818,7 +819,7 @@ def _mixed_shift_append_missing_rows(rows, idx, filename, message_id, cfg):
                     if op_day is None:
                         issues.append("Movement Date missing/invalid")
 
-                    weigh_at = wb_weigh_at(op_day, definition, clock) if op_day else None
+                    weigh_at = wb_weigh_at(op_day, dated_definition, clock) if op_day else None
                     if not weigh_at:
                         issues.append(f"GW Created Time does not belong to Shift {target_shift}")
 
