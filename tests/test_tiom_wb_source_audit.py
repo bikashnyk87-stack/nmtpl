@@ -258,3 +258,44 @@ def test_linked_shift_correction_preserves_submitted_mis_and_link(monkeypatch):
         assert db.get(WbImportBatch,"old").valid_rows==0
         assert db.get(WbImportBatch,"new").valid_rows==1
         db.commit()
+
+
+def test_revised_report_recovery_prefers_explicit_amns_revision(monkeypatch):
+    from datetime import datetime, timezone
+    from decimal import Decimal
+    from sqlalchemy import create_engine,select
+    from sqlalchemy.orm import Session
+    from app.db import Base
+    from app.models import WbImportBatch,WbMovement,AuditLog,Location,Product
+    from app.services import tiom_wb_revised_recovery as m
+    from app.services.time_context import TZ
+    engine=create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    day=m.SLOT[0]
+    at=datetime(2026,10,15,9,tzinfo=TZ)
+    weights=tuple(map(Decimal,("18400","64520","46120")))
+    p=("DTE-02","TKSRL0518304","CLO","MSP-6","MSP-6","S13","STACK13")
+    original=p[:5]+("S8","STACK8")
+    records={"123":[("123","DTE02",weights,day,m.SLOT,False,at,p,m.SOURCE_HASH),
+                    ("123","DTE02",weights,day,m.SLOT,False,at,original,"b"*64)]}
+    monkeypatch.setattr(m,"EXPECTED",{"123":("DTE02",46120,"MSP-6","S13")})
+    monkeypatch.setattr(m,"REVISED_COUNT",1)
+    monkeypatch.setattr(m,"REVISED_KG",Decimal("46120"))
+    with Session(engine) as db:
+        db.add_all([Location(location_id="MSP-6",location_name="MSP-6",active=True,role="SOURCE"),
+                    Location(location_id="S13",location_name="STACK13",active=True,role="DESTINATION"),
+                    Product(product_id="TKSRL0518304",name="CLO",active=True)])
+        db.add(WbImportBatch(batch_id="active",operating_date=day,shift="A",file_name="revised.xlsx",
+            file_hash=m.SOURCE_HASH,status="CONFIRMED",confirmed_at=at,valid_rows=0,review_rows=0))
+        db.add(AuditLog(actor="SYSTEM",action=m.LINKED_MARKER,entity="wb_import_batch",
+            entity_id="period",created_at=datetime.now(timezone.utc)))
+        db.commit()
+        result=m.apply_revised_recovery(db,records)
+        assert result["restored"]==1
+        row=db.scalar(select(WbMovement))
+        assert row.destination_raw=="S13"
+        assert row.net_kg==Decimal("46120")
+        check=m.verify_final(db,records)
+        assert check["counts"]["matched"]==1
+        assert check["raw_payload_differences"]==0
+        db.commit()
