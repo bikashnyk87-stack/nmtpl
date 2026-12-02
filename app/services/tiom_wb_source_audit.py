@@ -235,7 +235,7 @@ def run_source_audit(engine, start: date, end: date, emit=print):
     period_plan = None
     if os.getenv("TIOM_WB_PERIOD_PREFLIGHT", "").strip()=="1":
         from app.services.tiom_wb_period_preflight import inspect_period
-        period_plan = inspect_period(engine, records, start, end)
+        period_plan = inspect_period(engine, records, start, end, database_rows)
         emit("TIOM_WB_PERIOD_PREFLIGHT="+json.dumps(period_plan,default=str))
     if os.getenv("TIOM_WB_NOV_RECOVERY_PLAN", "1").strip() == "1" and (start,end)==(date(2026,11,1),date(2026,11,30)):
         from app.services.tiom_wb_nov_recovery import plan_nov_recovery, execute_nov_recovery
