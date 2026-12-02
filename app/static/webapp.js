@@ -92,7 +92,7 @@ function render(screen){
   S.screen=screen;try{if(S.boot)sessionStorage.setItem(screenStateKey(S.boot),screen)}catch(_){}
   document.querySelectorAll('#nav button').forEach(b=>b.classList.remove('active'));
   const button=document.getElementById('nav_'+screen);if(button)button.classList.add('active');
-  ({VOLVO:renderVolvo,DASHBOARD:renderDashboard,HOME:renderHome,ATTENDANCE:renderAttendance,SHIFT_CONTROL:renderShiftControl,PRODUCTION:renderProduction,WB:renderWb,HSD:renderHsd,MASTERS:renderMasters,MECHANICAL:window.renderMechanical,USERS:renderUsers}[screen]||renderHome)();
+  ({VOLVO:renderVolvo,DASHBOARD:renderDashboard,HOME:renderHome,ATTENDANCE:renderAttendance,SHIFT_CONTROL:renderShiftControl,PRODUCTION:renderProduction,WB:renderWb,HSD:renderHsd,MASTERS:renderMasters,MECHANICAL:window.renderMechanical,MACHINE_UTILIZATION:window.renderMachineUtilization,USERS:renderUsers}[screen]||renderHome)();
   window.scrollTo(0,0);
 }
 function renderHome(){
