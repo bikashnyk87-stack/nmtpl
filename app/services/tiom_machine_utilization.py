@@ -287,44 +287,92 @@ METRICS={"Tripper":[("trips","Trips"),("tonnes","MT"),("hours","Hrs"),("tph","TP
          "Dozer":[("hours","Hrs"),("reportedBreakdownHours","BD hrs"),("utilization","Util %")]}
 def workbook(data,book=None):
     from openpyxl import Workbook
-    from openpyxl.styles import Font,PatternFill,Alignment
+    from openpyxl.styles import Font,PatternFill,Alignment,Border,Side
     from openpyxl.utils import get_column_letter
     if book is None:
         book=Workbook();ws=book.active;ws.title="Machine Utilization"
     else:ws=book.create_sheet("Machine Utilization")
+    ws.sheet_view.showGridLines=False
+    palette={"A":"2563EB","B":"15803D","C":"B45309","Total":"334155"}
+    shades={"A":"EFF6FF","B":"F0FDF4","C":"FFFBEB","Total":"F1F5F9"}
+    colors={"Tripper":"087F8C","Loader":"2563EB","Excavator":"7C3AED","Dozer":"B45309"}
     def safe(v):
         return "'"+v if isinstance(v,str) and v.lstrip().startswith(("=","+","-","@")) else v
-    def write(values,header=False):
+    def write(values,fill=None,bold=False,fg="172B4D"):
         ws.append([safe(v) for v in values])
-        if header:
-            for c in ws[ws.max_row]:
-                c.fill=PatternFill("solid",fgColor="164E63");c.font=Font(color="FFFFFF",bold=True)
-    write(["TIOM Machine Utilization",data["fromDate"],data["toDate"]],True)
-    write(["Category","Fleet","Shift","Trips","MT","Working hours","TPH","Payload MT","Util %","Reported BD hrs","HMR coverage"],True)
+        for c in ws[ws.max_row]:
+            c.font=Font(name="Calibri",size=11,color=fg,bold=bold)
+            c.alignment=Alignment(vertical="center",horizontal="right" if isinstance(c.value,(float,int)) else "left")
+            if fill:c.fill=PatternFill("solid",fgColor=fill)
+            if isinstance(c.value,float):c.number_format="#,##0.00"
+        ws.row_dimensions[ws.max_row].height=19
+    def band(title,color,width):
+        write([title]+[None]*(width-1),color,True,"FFFFFF")
+        ws.merge_cells(start_row=ws.max_row,start_column=1,end_row=ws.max_row,end_column=width)
+        ws.row_dimensions[ws.max_row].height=25
+    def status(row):
+        if not row["hmrExpected"]:return "Not due"
+        if row["hourStatus"]!="Recorded":return "HMR "+row["hourStatus"].lower()
+        if not row["productionComplete"]:return "Production pending"
+        return "Recorded"
+    def mark(c,color="FFF1C2",fg="92400E"):
+        c.fill=PatternFill("solid",fgColor=color);c.font=Font(name="Calibri",size=11,color=fg)
+    band("TIOM  |  MACHINE UTILIZATION & PRODUCTIVITY","133548",12)
+    band(data["fromDate"]+" to "+data["toDate"]+"  |  "+" / ".join(data["shifts"]),"087F8C",12)
+    write(["Category","Fleet","Shift","Trips","MT","Recorded Hrs","TPH","Payload MT","Util %","Available*","Working*","Idle*","BD*"],"334155",True,"FFFFFF")
     for kind in CATEGORIES:
         summary=data["summary"][kind]
         for sh in data["shifts"]+["Total"]:
             m=summary["total"] if sh=="Total" else summary["shifts"][sh]
-            write([kind,summary["fleet"],sh]+[m[k] for k in ("trips","tonnes","hours","tph","payload","utilization","reportedBreakdownHours")]+[f'{m["hmrKnown"]}/{m["hmrExpected"]}'])
+            write([kind,summary["fleet"],sh]+[m[k] for k in ("trips","tonnes","hours","tph","payload","utilization","availableShifts","workingShifts","idleShifts","breakdownShifts")],shades[sh],sh=="Total")
+            if m["hourStatus"]!="Recorded":mark(ws.cell(ws.max_row,6))
+            if not m["productionComplete"]:
+                mark(ws.cell(ws.max_row,4));mark(ws.cell(ws.max_row,5))
+    columns=data["shifts"]+["Total"]
     for kind in CATEGORIES:
-        ws.append([]);write([kind.upper()+" PRODUCTIVITY"],True)
-        fields=METRICS[kind]+[("hmrCoverage","HMR coverage"),("status","Status")]
-        columns=data["shifts"]+["Total"]
-        write(["Machine","Type"]+[f"{sh} {label}" for sh in columns for key,label in fields]+(["Activities"] if kind=="Dozer" else []),True)
-        for row in data["groups"][kind]+[{"label":"CATEGORY TOTAL","type":"","shifts":data["summary"][kind]["shifts"],"total":data["summary"][kind]["total"]}]:
-            values=[row["label"],row["type"]]
+        ws.append([])
+        fields=METRICS[kind]
+        width=1+len(fields)*len(columns)+2
+        band(kind.upper()+"  |  MACHINE-WISE SHIFT PERFORMANCE",colors[kind],width)
+        write(["Machine"]+[None]*(len(fields)*len(columns))+["Data status","Site / Activity"],"334155",True,"FFFFFF")
+        hr=ws.max_row
+        for i,sh in enumerate(columns):
+            first=2+i*len(fields);last=first+len(fields)-1
+            ws.merge_cells(start_row=hr,start_column=first,end_row=hr,end_column=last)
+            cell=ws.cell(hr,first,sh+" SHIFT" if sh!="Total" else "TOTAL")
+            cell.fill=PatternFill("solid",fgColor=palette[sh]);cell.font=Font(bold=True,color="FFFFFF")
+            cell.alignment=Alignment(horizontal="center",vertical="center")
+        write(["Machine"]+[label for sh in columns for _,label in fields]+["Status","Remarks"],"E2E8F0",True)
+        rows=data["groups"][kind]+[{"label":"CATEGORY TOTAL","type":"","shifts":data["summary"][kind]["shifts"],"total":data["summary"][kind]["total"]}]
+        for i,row in enumerate(rows):
+            total=i==len(rows)-1
+            values=[row["label"]]
             for sh in columns:
                 m=row["total"] if sh=="Total" else row["shifts"][sh]
-                values.extend(f'{m["hmrKnown"]}/{m["hmrExpected"]}' if k=="hmrCoverage" else m[k] for k,_ in fields)
-            if kind=="Dozer":values.append("; ".join(row["total"]["activities"]))
-            write(values)
-    ws.append([]);write(["Coverage / data quality"],True)
-    write(["Confirmed WB slots",data["confirmedSlots"],"Started slots",data["expectedSlots"]])
-    for k,v in data["issues"].items():write([k,v])
-    for note in data["notes"]:write([note])
-    ws.freeze_panes="C3"
-    for i in range(1,ws.max_column+1):ws.column_dimensions[get_column_letter(i)].width=24 if i<=2 else 15
-    for cells in ws.iter_rows():
-        for c in cells:
-            if isinstance(c.value,float):c.number_format="#,##0.00"
+                values.extend(m[k] for k,_ in fields)
+            m=row["total"]
+            notes=[sh+": "+status(row["shifts"][sh]) for sh in data["shifts"] if status(row["shifts"][sh])!="Recorded"]
+            values+=["; ".join(notes) or "Recorded", " · ".join([row.get("siteStatus",""),"; ".join(m["activities"]) if kind=="Dozer" else row.get("type","")]).strip(" ·")]
+            write(values,"D9E8EE" if total else ("F8FAFC" if i%2 else "FFFFFF"),total)
+            rr=ws.max_row
+            for j,sh in enumerate(columns):
+                m=row["total"] if sh=="Total" else row["shifts"][sh]
+                for k,(key,_) in enumerate(fields):
+                    c=ws.cell(rr,2+j*len(fields)+k)
+                    if c.value is None or (key=="hours" and m["hourStatus"]!="Recorded") or (key in ("trips","tonnes","payload") and not m["productionComplete"]):
+                        mark(c)
+                    elif not total and sh=="Total":c.fill=PatternFill("solid",fgColor="EAF1F5")
+            if notes:mark(ws.cell(rr,width-1))
+    ws.append([]);band("DATA QUALITY  |  INTERPRETATION","334155",12)
+    write(["Confirmed WB shifts",data["confirmedSlots"],"Started shifts",data["expectedSlots"]])
+    for k,v in data["issues"].items():write([k,v],"FFF1C2")
+    for note in data["notes"]+["* Fleet status counts are recorded machine-shifts. Blank metric means pending or not applicable; amber means incomplete evidence. Recorded partial HMR hours are not used to inflate TPH or utilization."]:
+        write([note]);ws.merge_cells(start_row=ws.max_row,start_column=1,end_row=ws.max_row,end_column=12)
+        ws.cell(ws.max_row,1).alignment=Alignment(wrap_text=True,vertical="center");ws.row_dimensions[ws.max_row].height=30
+    ws.freeze_panes="B4"
+    for i in range(1,ws.max_column+1):ws.column_dimensions[get_column_letter(i)].width=24 if i==1 else 14
+    ws.column_dimensions[get_column_letter(ws.max_column-1)].width=36
+    ws.column_dimensions[get_column_letter(ws.max_column)].width=30
+    ws.sheet_properties.pageSetUpPr.fitToPage=True
+    ws.page_setup.orientation="landscape";ws.page_setup.fitToWidth=1;ws.page_setup.fitToHeight=0
     return book
