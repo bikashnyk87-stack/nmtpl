@@ -204,3 +204,57 @@ def test_verified_master_exception_recovery_uses_same_engine(monkeypatch):
         assert db.get(Location,c.destination_location_id).location_name==m.DEST_CODE
         assert db.get(WbImportBatch,"active").valid_rows==1
         db.commit()
+
+
+def test_linked_shift_correction_preserves_submitted_mis_and_link(monkeypatch):
+    from datetime import date,datetime,timezone
+    from decimal import Decimal
+    from sqlalchemy import create_engine,select
+    from sqlalchemy.orm import Session
+    from app.db import Base
+    from app.models import WbMovement,WbImportBatch,AuditLog
+    from app.site_models import TiomMisReport,TiomMisTripRow,TiomMisReconciliation
+    from app.services import tiom_wb_linked_shift_repair as m
+    from app.services.time_context import TZ
+    day=date(2026,10,11)
+    at=datetime(2026,10,11,13,58,tzinfo=TZ)
+    weights=tuple(map(Decimal,("20000","63000","43000")))
+    records={"123":[("123","DT1",weights,day,(day,"A"),False,at,
+             ("DT1","TKRM0000100","ROM","S","","D",""),"a"*64)]}
+    engine=create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    monkeypatch.setattr(m,"EXPECTED_COUNT",1)
+    monkeypatch.setattr(m,"EXPECTED_KG",Decimal("43000"))
+    with Session(engine) as db:
+        for key,shift in (("old","B"),("new","A")):
+            db.add(WbImportBatch(batch_id=key,operating_date=day,shift=shift,
+                file_name=key,file_hash=key,status="CONFIRMED",confirmed_at=at,
+                valid_rows=int(key=="old"),review_rows=0))
+        db.add(AuditLog(actor="SYSTEM",action=m.MASTER_MARKER,entity="wb_import_batch",
+            entity_id="period",created_at=datetime.now(timezone.utc)))
+        db.flush()
+        w=WbMovement(movement_key="wb",batch_id="old",operating_date=day,shift="B",
+            movement_no="123",vehicle_raw="DT1",tare_kg=weights[0],gross_kg=weights[1],
+            net_kg=weights[2],weigh_at=at,row_status="VALID",source_raw="S",destination_raw="D")
+        rep=TiomMisReport(report_id="report",operating_date=day,shift="B",vehicle_id="DT1",
+            status="SUBMITTED",entered_by="HR",paper_ref="PAPER-1")
+        row=TiomMisTripRow(row_id="row",report_id="report",row_no=1)
+        rec=TiomMisReconciliation(reconciliation_id="rec",row_id="row",wb_movement_key="wb",
+            match_status="MATCHED",confidence=100,reconciled_by="HR")
+        db.add_all([w,rep])
+        db.flush()
+        db.add(row)
+        db.flush()
+        db.add(rec)
+        db.commit()
+        source=m.unique_source(records["123"])
+        expected=m.fingerprint([(w,source,rec,row,rep,db.get(WbImportBatch,"new"))])
+        monkeypatch.setattr(m,"EXPECTED_DIGEST",expected)
+        result=m.apply_linked_shifts(db,records)
+        assert result["corrected"]==1
+        assert w.shift=="A" and w.batch_id=="new"
+        assert rep.shift=="B" and rep.status=="SUBMITTED" and rep.paper_ref=="PAPER-1"
+        assert rec.wb_movement_key=="wb" and rec.match_status=="WB_SHIFT_DATE_MISMATCH"
+        assert db.get(WbImportBatch,"old").valid_rows==0
+        assert db.get(WbImportBatch,"new").valid_rows==1
+        db.commit()

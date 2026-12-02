@@ -4424,8 +4424,10 @@ def _tiom_mis_reconciliation_snapshot(db,user,p,detail_limit=500):
         report=report_by_id.get(row.report_id); detail=details.get(row.row_id); rec=recs.get(row.row_id); lead=leads.get(row.row_id)
         wb_key=rec.wb_movement_key if rec and rec.wb_movement_key else ''
         wb=linked_wb.get(wb_key) if wb_key else None
-        wb_authoritative=bool(wb_key and wb_key in auth_wbmap)
-        if rec and wb and wb_authoritative: recon_status=str(rec.match_status or 'MATCHED')
+        wb_shift_conflict=bool(wb and report and (wb.operating_date,wb.shift)!=(report.operating_date,report.shift))
+        wb_authoritative=bool(wb_key and wb_key in auth_wbmap and not wb_shift_conflict)
+        if wb_shift_conflict: recon_status='WB_SHIFT_DATE_MISMATCH'
+        elif rec and wb and wb_authoritative: recon_status=str(rec.match_status or 'MATCHED')
         elif rec and wb: recon_status='SUPERSEDED_WB_LINK'
         elif rec and wb_key: recon_status='BROKEN_WB_LINK'
         else: recon_status='FIELD_WITHOUT_WB'
@@ -4539,7 +4541,8 @@ def _tiom_mis_reconciliation_snapshot(db,user,p,detail_limit=500):
             rid,rec=link;row=row_by_id.get(rid);report=report_by_id.get(report_id_by_row.get(rid,''))
         state='UNMATCHED'
         if report:
-            if report.status=='SUBMITTED':state='MATCHED_SUBMITTED';submitted_linked+=1
+            if (report.operating_date,report.shift)!=(wb.operating_date,wb.shift):state='WB_SHIFT_DATE_MISMATCH'
+            elif report.status=='SUBMITTED':state='MATCHED_SUBMITTED';submitted_linked+=1
             elif report.status=='DRAFT':state='LINKED_TO_DRAFT';draft_linked+=1
             elif report.status=='VOID':state='LINKED_TO_VOID';void_linked+=1
             else:state='LINKED_'+str(report.status or 'UNKNOWN')
@@ -6775,6 +6778,7 @@ def tiom_mis_entry_export(request:Request,fromDate:str='',toDate:str='',shift:st
             issue='NOT_CURRENT_VALID'
         else:
             reasons=[]
+            if rep and (rep.operating_date,rep.shift)!=(wb.operating_date,wb.shift):reasons.append('WB_SHIFT_DATE_MISMATCH')
             saved_material=label_product(d.material_id) if d else ''
             norm=lambda v:re.sub(r'[^A-Z0-9]+',' ',str(v or '').upper()).strip()
             if norm(saved_material)!=norm(wb.material_name):reasons.append('MATERIAL')
@@ -6889,10 +6893,11 @@ def tiom_mis_entry_export(request:Request,fromDate:str='',toDate:str='',shift:st
                 float(Decimal(wb.net_kg or 0)/Decimal('1000')),wb.row_status,
                 wb.issue or '',local_dt(wb.weigh_at)])
             continue
-        if owner and owner.status=='SUBMITTED':
+        shift_conflict=bool(owner and (owner.operating_date,owner.shift)!=(wb.operating_date,wb.shift))
+        if owner and owner.status=='SUBMITTED' and not shift_conflict:
             submitted_wb_count+=1
             continue
-        state='UNMATCHED' if not owner else 'LINKED_TO_'+owner.status
+        state='WB_SHIFT_DATE_MISMATCH' if shift_conflict else ('UNMATCHED' if not owner else 'LINKED_TO_'+owner.status)
         unmatched_wb.append([str(wb.operating_date),wb.shift,wb.movement_no,
             wb.vehicle_id or wb.vehicle_raw or '',wb.material_name or wb.material_code or '',
             wb.source_raw or '',wb.destination_raw or '',
