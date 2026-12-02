@@ -77,3 +77,10 @@ def test_frontend_wiring_and_export():
     assert "machine-utilization.xlsx" in ui
     assert "MACHINE_UTILIZATION" in (root/"app/static/tiom_management_ui.js").read_text()
     assert "tiom_machine_utilization.js" in (root/"app/static/index.html").read_text()
+
+
+def test_utilization_navigation_assets_have_new_cache_keys():
+    from pathlib import Path
+    html=(Path(__file__).resolve().parents[1]/"app/static/index.html").read_text()
+    assert '/static/webapp.js?v=tiom-utilization-20261202-r2' in html
+    assert '/static/tiom_management_ui.js?v=tiom-utilization-20261202-r2' in html
