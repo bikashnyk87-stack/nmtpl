@@ -24,7 +24,7 @@ from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
 from openpyxl import load_workbook
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, func
 
 from app.db import SessionLocal
 from app.models import (
@@ -386,6 +386,8 @@ def _ingest_single_shift_xlsx(content, filename, cfg, message_id):
     except Exception as exc:
         raise ValueError("Unable to read XLSX file.") from exc
     with SessionLocal() as db:
+        from app.services.tiom_wb_recovery_audit import lock_wb_import
+        lock_wb_import(db)
         ensure_wb_header_mapping(db)
         # Use the same DB-backed WB header mapping/sheet detection as the
         # working manual/base-server WB upload. This supports aliases,
@@ -491,7 +493,9 @@ def _ingest_single_shift_xlsx(content, filename, cfg, message_id):
 
             issues = []
             warnings = []
-            move = str(value("move") or rno).strip()
+            move = str(value("move") or "").strip()
+            if not move:
+                issues.append("WB Movement No missing")
             row_day = date_value(value("date"))
             raw_shift = str(value("shift") or "").strip().upper()[:1]
 
@@ -732,15 +736,15 @@ def _mixed_shift_make_subset(ws, header_row, selected_rows):
 def _mixed_shift_existing_movement(db, operating_date, shift, movement_no):
     if operating_date is None or not shift or not movement_no:
         return None
+    # Global identity check. A movement already confirmed under another shift
+    # must be reconciled, never inserted as a second confirmed transaction.
     return db.scalar(
         select(WbMovement)
         .join(WbImportBatch, WbMovement.batch_id == WbImportBatch.batch_id)
         .where(
-            WbMovement.operating_date == operating_date,
-            WbMovement.shift == shift,
-            WbMovement.movement_no == movement_no,
+            func.trim(WbMovement.movement_no) == str(movement_no).strip(),
             WbImportBatch.status == "CONFIRMED",
-        )
+        ).limit(1)
     )
 
 
@@ -782,6 +786,8 @@ def _mixed_shift_append_missing_rows(rows, idx, filename, message_id, cfg):
         }
         try:
             with SessionLocal() as db:
+                from app.services.tiom_wb_recovery_audit import lock_wb_import
+                lock_wb_import(db)
                 definition = db.get(ShiftMaster, target_shift)
                 if not definition or not definition.active:
                     raise ValueError(f"Shift {target_shift} is not active in Shift Master.")
@@ -792,7 +798,10 @@ def _mixed_shift_append_missing_rows(rows, idx, filename, message_id, cfg):
                 prepared = []
 
                 for rno, row in shift_rows:
-                    move = str(_mixed_shift_row_value(row, idx, "move") or rno).strip()
+                    move = str(_mixed_shift_row_value(row, idx, "move") or "").strip()
+                    if not move:
+                        summary["errors"].append(f"{target_shift}: row {rno} missing WB Movement No")
+                        continue
                     vehicle_raw = str(_mixed_shift_row_value(row, idx, "vehicle") or "").strip()
                     row_day = date_value(_mixed_shift_row_value(row, idx, "date"))
                     clock = clock_value(_mixed_shift_row_value(row, idx, "time"))
