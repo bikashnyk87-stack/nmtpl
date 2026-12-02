@@ -53,7 +53,10 @@ def sync_products(db, rows):
         if p.active:names[_norm(p.name)].add(p.product_id)
     observed=defaultdict(list)
     for row in rows:
-        if row.row_status=="VALID" and row.movement_no and stable_code(row.material_code):
+        if (row.row_status=="VALID" and str(row.movement_no or "").strip() and stable_code(row.material_code)
+                and row.vehicle_raw and row.source_raw and row.destination_raw
+                and row.tare_kg is not None and row.gross_kg is not None and row.net_kg is not None
+                and row.tare_kg>=0 and row.net_kg>0 and abs(row.gross_kg-row.tare_kg-row.net_kg)<=5):
             observed[stable_code(row.material_code)].append(row)
     mapping={}
     created={}
@@ -61,6 +64,8 @@ def sync_products(db, rows):
         key=_norm(code)
         descriptions={_norm(r.material_name) for r in rs if str(r.material_name or "").strip()}
         explicit=alias_index[key] or code_index[key]
+        if alias_index[key] and code_index[key] and alias_index[key]!=code_index[key]:
+            explicit=alias_index[key] | code_index[key]
         if key in inactive_alias or len(explicit)>1 or any(x in disabled for x in explicit):
             product_id=None
             evidence(db,rs[0],"WB_MASTER_CONFLICT",{"reason":"inactive or ambiguous code"})
@@ -82,13 +87,17 @@ def sync_products(db, rows):
                 p=Product(product_id=code,name=name,wb_material_codes=code,active=True,saleable=False)
                 db.add(p)
                 db.flush()
-                db.add(MaterialAlias(alias=code,product_id=code,active=True))
-                db.flush()
                 products[code]=p
                 code_index[key].add(code)
                 names[_norm(name)].add(code)
                 created[code]=code
                 evidence(db,rs[0],"WB_MASTER_PRODUCT_CREATED",{"name":name,"product_id":code})
+        if product_id and key not in alias_index and key not in inactive_alias:
+            if not db.get(MaterialAlias,code):
+                db.add(MaterialAlias(alias=code,product_id=product_id,active=True))
+                db.flush()
+                alias_index[key].add(product_id)
+                evidence(db,rs[0],"WB_MASTER_ALIAS_CREATED",{"product_id":product_id})
         for row in rs:
             mapping[(str(row.material_code or ""),str(row.material_name or ""))]=product_id
     # Only active confirmed, valid transactions with missing material mapping
