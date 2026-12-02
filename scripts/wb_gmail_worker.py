@@ -630,17 +630,25 @@ def _ingest_single_shift_xlsx(content, filename, cfg, message_id):
                 "message": f"WB loaded as PREVIEW only: {valid} VALID / {review} REVIEW.",
             }
 
-        # Atomic replacement: only once the incoming file has passed validation.
+        # Recheck at confirmation: a concurrent or routed import may have
+        # confirmed the shift since the initial read. Never supersede it here.
         prior = list(db.scalars(select(WbImportBatch).where(
             WbImportBatch.operating_date == operating_date,
             WbImportBatch.shift == shift,
             WbImportBatch.status == "CONFIRMED",
         )))
-        for old in prior:
-            keys = list(db.scalars(select(WbMovement.movement_key).where(WbMovement.batch_id == old.batch_id)))
-            if keys:
-                db.execute(delete(LoadWbMatch).where(LoadWbMatch.movement_key.in_(keys)))
-            old.status = "REPLACED"
+        from app.services.tiom_wb_recovery_audit import confirmation_conflicts
+        conflicts = confirmation_conflicts(db, new_wb_rows)
+        if prior or conflicts:
+            audit(db, "WB_CONFIRMATION_INTEGRITY_HELD", "wb_import_batch",
+                  batch.batch_id, {"existing_batches": [b.batch_id for b in prior],
+                                   "movement_conflicts": conflicts})
+            db.commit()
+            return {"outcome": "REVIEW_REQUIRED", "batch_id": batch.batch_id,
+                    "date": operating_date.isoformat(), "shift": shift,
+                    "valid": valid, "review": review,
+                    "archive": str(archive), "movement_conflicts": conflicts,
+                    "message": "Different WB file for already confirmed shift or movement conflict; existing records retained. Source reconciliation required."}
 
         batch.status = "CONFIRMED"
         batch.confirmed_at = now_local()
