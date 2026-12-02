@@ -290,6 +290,18 @@ def run_source_audit(engine, start: date, end: date, emit=print):
             emit("TIOM_WB_LINKED_SHIFT_BLOCKED="+str(exc))
             raise
         emit("TIOM_WB_REMAINING_SOURCE_CONFLICTS="+json.dumps(remaining_source_conflicts(engine,records),default=str))
+    revised_execution = None
+    if os.getenv("TIOM_WB_REVISED_RECOVERY_APPLY","").strip():
+        from app.services.tiom_wb_revised_recovery import TOKEN, execute_revised_recovery
+        from app.services.tiom_wb_period_recovery import START, END
+        if os.getenv("TIOM_WB_REVISED_RECOVERY_APPLY").strip()!=TOKEN or (start,end)!=(START,END):
+            raise ValueError("Invalid explicit revised source recovery activation")
+        try:
+            revised_execution=execute_revised_recovery(engine,records)
+            emit("TIOM_WB_REVISED_RECOVERY_EXECUTED="+json.dumps(revised_execution,default=str))
+        except ValueError as exc:
+            emit("TIOM_WB_REVISED_RECOVERY_BLOCKED="+str(exc))
+            raise
     return {"from":start.isoformat(),"to":end.isoformat(),"messages":len(set(messages)),
             "parsed_files":files,"errors":errors,"rejected_rows":rejected,
-            "source_ids":len(records),**counts,"period_preflight":period_plan,"period_execution":period_execution,"master_execution":master_execution,"linked_execution":linked_execution,"recovery_plan":recovery,"production_data_modified":bool((linked_execution or {}).get("production_data_modified") or (master_execution or {}).get("production_data_modified") or (period_execution or {}).get("production_data_modified") or (recovery and recovery.get("execution",{}).get("production_data_modified")))}
+            "source_ids":len(records),**counts,"period_preflight":period_plan,"period_execution":period_execution,"master_execution":master_execution,"linked_execution":linked_execution,"revised_execution":revised_execution,"recovery_plan":recovery,"production_data_modified":bool((revised_execution or {}).get("production_data_modified") or (linked_execution or {}).get("production_data_modified") or (master_execution or {}).get("production_data_modified") or (period_execution or {}).get("production_data_modified") or (recovery and recovery.get("execution",{}).get("production_data_modified")))}
