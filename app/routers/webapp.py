@@ -6131,6 +6131,44 @@ def get_tiom_wb_history(db,user,p):
         'previewCount':min(120,len(rows))}
 
 
+def machine_utilization_data(db,user,fromDate,toDate,shift,search=""):
+    require(user,'DASHBOARD')
+    from app.services.tiom_machine_utilization import snapshot, SHIFTS
+    today=operating_context()[0]
+    try:
+        start=date.fromisoformat(fromDate) if fromDate else today
+        end=date.fromisoformat(toDate) if toDate else start
+        if not isinstance(start,date) or not isinstance(end,date):
+            raise ValueError("Invalid date")
+        requested=str(shift or "ALL").upper()
+        if requested not in (*SHIFTS,"ALL"):raise ValueError("Invalid shift")
+        allowed=[s for s in SHIFTS if user.admin or 'ALL' in user.shifts.split(',') or s in user.shifts.split(',')]
+        if requested!="ALL":
+            require(user,shift=requested)
+            allowed=[requested]
+        return snapshot(db,start,end,allowed,search)
+    except ValueError as e:
+        raise HTTPException(422,str(e))
+
+
+@router.get('/tiom/machine-utilization')
+def tiom_machine_utilization(request:Request,fromDate:str='',toDate:str='',shift:str='ALL',
+                             search:str='',db:Session=Depends(get_db)):
+    return machine_utilization_data(db,get_user(db,request),fromDate,toDate,shift,search)
+
+
+@router.get('/tiom/machine-utilization.xlsx')
+def tiom_machine_utilization_export(request:Request,fromDate:str='',toDate:str='',shift:str='ALL',
+                                    db:Session=Depends(get_db)):
+    from app.services.tiom_machine_utilization import workbook
+    # Export all machines in the selected period, irrespective of UI search.
+    data=machine_utilization_data(db,get_user(db,request),fromDate,toDate,shift)
+    buf=BytesIO();workbook(data).save(buf);buf.seek(0)
+    name=f"TIOM_Machine_Utilization_{data['fromDate']}_to_{data['toDate']}.xlsx"
+    return StreamingResponse(buf,media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        headers={'Content-Disposition':f'attachment; filename="{name}"','Cache-Control':'no-store'})
+
+
 @router.get('/wb/full-export')
 def tiom_full_wb_export(request:Request,fromDate:str='',toDate:str='',shift:str='ALL',
                        vehicleFilter:str='',materialFilter:str='',sourceFilter:str='',
