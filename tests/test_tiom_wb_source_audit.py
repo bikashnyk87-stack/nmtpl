@@ -54,3 +54,70 @@ def test_no_fuzzy_master_invention():
     from app.services.tiom_wb_period_preflight import resolve_payload
     raw=("TRUCK1","","Material unknown","S1","","D1","")
     assert resolve_payload(raw,{},[],{},[])==(None,None,None)
+
+
+def test_consolidated_recovery_preserves_history_and_verifies_all_three_corrections(monkeypatch):
+    from datetime import date, datetime, timezone
+    from decimal import Decimal
+    from sqlalchemy import create_engine, select
+    from sqlalchemy.orm import Session
+    from app.db import Base
+    from app.models import WbImportBatch, WbMovement, Location, Product, AuditLog
+    from app.site_models import TiomWbCanonical
+    from app.services import tiom_wb_period_recovery as recovery
+    from app.services.time_context import TZ
+    day=date(2026,10,27)
+    at=datetime(2026,10,27,8,tzinfo=TZ)
+    old_at=datetime(2026,10,27,7,tzinfo=TZ)
+    weights=tuple(map(Decimal,("20000","63000","43000")))
+    payload=("TRUCK1","ROM","ROM","S","","D","")
+    def source(n):
+        return [(n,"TRUCK1",weights,day,(day,"A"),False,at,payload,"a"*64)]
+    records={n:source(n) for n in ("missing","duplicate","wrong")}
+    monkeypatch.setattr(recovery,"EXPECTED_MISSING",1)
+    monkeypatch.setattr(recovery,"EXPECTED_KG",Decimal("43000"))
+    monkeypatch.setattr(recovery,"EXPECTED_DIGEST",recovery.digest_missing({"missing":records["missing"]}))
+    monkeypatch.setattr(recovery,"EXPECTED_DUPLICATES",1)
+    monkeypatch.setattr(recovery,"EXPECTED_SHIFTS",1)
+    monkeypatch.setattr(recovery,"EXPECTED_LINKED_SHIFTS",0)
+    monkeypatch.setattr(recovery,"EXPECTED_MAPPED",1)
+    monkeypatch.setattr(recovery,"EXPECTED_MAPPED_KG",Decimal("43000"))
+    monkeypatch.setattr(recovery,"DUPLICATE_SLOTS",{(day,"A"):1})
+    engine=create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    with Session(engine) as db:
+        db.add_all([Location(location_id="S",location_name="Source",role="SOURCE",active=True),
+                    Location(location_id="D",location_name="Destination",role="DESTINATION",active=True),
+                    Product(product_id="ROM",name="ROM",active=True)])
+        for key,shift,ts in (("old","A",old_at),("keep","A",at),("wrong-batch","B",at)):
+            db.add(WbImportBatch(batch_id=key,operating_date=day,shift=shift,
+                file_name=key,file_hash=key,status="CONFIRMED",confirmed_at=ts,
+                valid_rows=1,review_rows=0))
+        db.flush()
+        for key,bid,n,shift in (("dup-old","old","duplicate","A"),
+                ("dup-keep","keep","duplicate","A"),("wrong-key","wrong-batch","wrong","B")):
+            db.add(WbMovement(movement_key=key,batch_id=bid,operating_date=day,
+                shift=shift,movement_no=n,vehicle_raw="TRUCK1",material_code="ROM",
+                material_name="ROM",source_raw="S",destination_raw="D",tare_kg=weights[0],
+                gross_kg=weights[1],net_kg=weights[2],weigh_at=at,row_status="VALID"))
+        db.commit()
+        # A tampered expected digest must reject before any production change.
+        with monkeypatch.context() as m:
+            m.setattr(recovery,"EXPECTED_DIGEST","tampered")
+            import pytest
+            with pytest.raises(ValueError,match="digest"):
+                recovery.apply_period_recovery(db,records)
+            assert db.get(WbImportBatch,"old").status=="CONFIRMED"
+        result=recovery.apply_period_recovery(db,records)
+        assert result["recovered"]==1
+        assert result["duplicates_retired"]==1
+        assert result["shift_corrections"]==1
+        assert db.get(WbImportBatch,"old").status=="MERGED"
+        assert db.get(WbMovement,"dup-old") is not None
+        assert db.get(WbMovement,"wrong-key").shift=="A"
+        assert db.get(WbMovement,"wrong-key").batch_id=="keep"
+        assert db.get(WbImportBatch,"keep").valid_rows==3
+        recovered=db.scalar(select(WbMovement).where(WbMovement.movement_no=="missing"))
+        assert db.get(TiomWbCanonical,recovered.movement_key).mapping_status=="OK"
+        assert db.scalar(select(AuditLog).where(AuditLog.action==recovery.MARKER))
+        db.commit()
