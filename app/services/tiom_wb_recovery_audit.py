@@ -8,8 +8,14 @@ from collections import Counter, defaultdict
 from datetime import date
 from decimal import Decimal
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from app.models import WbImportBatch, WbMovement
+
+
+def lock_wb_import(db):
+    """Use the same transaction-scoped lock as TIOM manual writes."""
+    if db.get_bind().dialect.name == "postgresql":
+        db.execute(text("SELECT pg_advisory_xact_lock(7304001)"))
 
 
 def confirmation_conflicts(db, rows):
