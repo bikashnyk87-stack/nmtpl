@@ -92,7 +92,7 @@ def sync_products(db, rows):
                 names[_norm(name)].add(code)
                 created[code]=code
                 evidence(db,rs[0],"WB_MASTER_PRODUCT_CREATED",{"name":name,"product_id":code})
-        if product_id and key not in alias_index and key not in inactive_alias:
+        if product_id and not alias_index.get(key) and key not in inactive_alias:
             if not db.get(MaterialAlias,code):
                 db.add(MaterialAlias(alias=code,product_id=product_id,active=True))
                 db.flush()
