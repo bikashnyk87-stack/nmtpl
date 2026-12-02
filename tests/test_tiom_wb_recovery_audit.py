@@ -42,3 +42,20 @@ def test_recovery_candidates_and_global_duplicate_guard():
         assert any(x["reason"] == "DUPLICATE_IN_SOURCE" for x in conflicts)
         assert db.get(WbImportBatch, "old").status == "REPLACED"
     engine.dispose()
+
+
+def test_manual_and_gmail_confirmation_do_not_retire_prior_batches():
+    from pathlib import Path
+    root = Path(__file__).parents[1]
+    manual = (root / "app/routers/webapp.py").read_text("utf-8")
+    confirm = manual.split("def confirm_wb_batch(", 1)[1].split("# NMTPL_WB_RPC_ROSTER_V3_START", 1)[0]
+    assert "lock(db)" in confirm
+    assert "confirmation_conflicts(db,incoming)" in confirm
+    assert "Existing confirmed WB movements retained" in confirm
+    assert "old.status='REPLACED'" not in confirm
+    worker = (root / "scripts/wb_gmail_worker.py").read_text("utf-8")
+    primary = worker.split("def _ingest_single_shift_xlsx(", 1)[1].split("# NMTPL_WB_TIME_FIRST_SHIFT_ROUTING_V4", 1)[0]
+    assert "lock_wb_import(db)" in primary
+    assert "confirmation_conflicts(db, new_wb_rows)" in primary
+    assert 'old.status = "REPLACED"' not in primary
+    assert "WB Movement No missing" in primary
