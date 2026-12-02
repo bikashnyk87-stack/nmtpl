@@ -1040,6 +1040,15 @@ def ingest_xlsx(content, filename, cfg, message_id):
     with SessionLocal() as db:
         ensure_wb_header_mapping(db)
         ws, header_row, idx, header_diag = find_wb_sheet(wb, db)
+        # SAP GW Created On is the physical calendar date, while Movement Date
+        # can be the operating date for the entire overnight shift.
+        from app.services.wb_mapping import norm_header
+        header = next(ws.iter_rows(min_row=header_row,max_row=header_row,values_only=True))
+        idx = dict(idx)
+        for col,value in enumerate(header):
+            if norm_header(value) == norm_header("GW Created On"):
+                idx["physical_date"] = col
+                break
         if ws.max_row > 25000 or ws.max_column > 150:
             raise ValueError(
                 "WB Excel sheet exceeds the safe 25,000-row / 150-column "
@@ -1081,7 +1090,8 @@ def ingest_xlsx(content, filename, cfg, message_id):
             raw_counts[raw_code] += 1
         clock = clock_value(_mixed_shift_row_value(row, idx, "time"))
         movement_day = date_value(_mixed_shift_row_value(row, idx, "date"))
-        time_code = shift_from_clock(clock, movement_day)
+        physical_day = date_value(_mixed_shift_row_value(row, idx, "physical_date"))
+        time_code = shift_from_clock(clock, physical_day or movement_day)
         effective_code = time_code or raw_code
 
         row_list = list(row)
@@ -1161,7 +1171,7 @@ def ingest_xlsx(content, filename, cfg, message_id):
         cfg,
         message_id,
     )
-    if result.get("outcome") == "REVIEW_REQUIRED" and "already confirmed shift" in str(result.get("message", "")):
+    if result.get("outcome") == "REVIEW_REQUIRED":
         # A mixed-shift source differing from a confirmed manual upload is
         # held in full. Do not append its secondary rows into other confirmed
         # shifts before the source revision is approved.
