@@ -57,9 +57,16 @@ def merge_revision(db, preview, prior, incoming):
             return {"ok":False,"reason":"Conflicting confirmed identity or changed source payload",
                     "movement_no":n}
 
+    # A preview has already been canonicalized by either importer. Carry
+    # its exact mapping to each newly active key without remapping masters.
+    from app.site_models import TiomWbCanonical
+    canonical = {r.movement_key: db.get(TiomWbCanonical,r.movement_key) for r in add}
+    if any(c is None for c in canonical.values()):
+        return {"ok":False,"reason":"Source preview has missing canonical mapping"}
     # Build before writing. Original preview remains for lineage; never
     # overwrite source hash or existing confirmed movement keys.
     copies = []
+    canonical_copies=[]
     for row in add:
         suffix = sha256(row.movement_key.encode()).hexdigest()[:32]
         copies.append(WbMovement(
@@ -71,7 +78,14 @@ def merge_revision(db, preview, prior, incoming):
             destination_raw=row.destination_raw, tare_kg=row.tare_kg,
             gross_kg=row.gross_kg, net_kg=row.net_kg, weigh_at=row.weigh_at,
             row_status="VALID", issue=row.issue))
+        c=canonical[row.movement_key]
+        canonical_copies.append(TiomWbCanonical(movement_key=copies[-1].movement_key,
+            source_location_id=c.source_location_id,destination_location_id=c.destination_location_id,
+            material_id=c.material_id,mapping_status=c.mapping_status,
+            normalized_at=c.normalized_at))
     db.add_all(copies)
+    db.flush()
+    db.add_all(canonical_copies)
     db.flush()
     status_counts = dict(db.execute(select(WbMovement.row_status,func.count()).where(
         WbMovement.batch_id==target.batch_id).group_by(WbMovement.row_status)).all())
