@@ -31,6 +31,10 @@ def source_rows(raw, aliases, worker):
                     matches = positions.get(norm_header(alias), [])
                     if field not in idx and len(matches) >= occurrence:
                         idx[field] = matches[occurrence-1]
+                # GW Created On is the physical date when provided by SAP.
+                actual = positions.get(norm_header("GW Created On"), [])
+                if actual:
+                    idx["physical_date"] = actual[0]
                 if all(k in idx for k in REQUIRED):
                     found = (ws, n, idx)
                     break
@@ -61,7 +65,8 @@ def source_rows(raw, aliases, worker):
             if tare < 0 or net <= 0 or abs(gross-tare-net) > Decimal("5"):
                 rejected += 1
                 continue
-            rows.append((number, vehicle, weights, day, clock, shift))
+            physical = worker.date_value(val("physical_date"))
+            rows.append((number, vehicle, weights, day, clock, shift, physical))
         return rows, rejected
     finally:
         workbook.close()
@@ -72,14 +77,14 @@ def source_contexts(rows):
     # Only infer the latter when the same raw day includes both night halves;
     # an all-after-midnight C workbook remains ambiguous for date correction.
     c_days = defaultdict(set)
-    for _, _, _, day, clock, shift in rows:
+    for _, _, _, day, clock, shift, physical in rows:
         if shift == "C":
             c_days[day].add("early" if clock < time(6) else "late")
     contexts = []
-    for number, vehicle, weights, day, clock, shift in rows:
-        physical_day = day
+    for number, vehicle, weights, day, clock, shift, physical in rows:
+        physical_day = physical or day
         ambiguous = False
-        if shift == "C" and clock < time(6):
+        if physical is None and shift == "C" and clock < time(6):
             if c_days[day] == {"early","late"}:
                 physical_day += timedelta(days=1)
             elif not any("late" in halves for halves in c_days.values()):
