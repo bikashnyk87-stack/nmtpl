@@ -49,6 +49,7 @@ function allowedScreen(boot,screen){
   if(!boot||!boot.user)return false;
   const modules=boot.user.modules||[];
   if(screen==='HOME')return true;
+  if(screen==='MACHINE_UTILIZATION')return modules.includes('DASHBOARD');
   if(screen==='VOLVO')return !!(boot.user.isManagement||modules.includes('DASHBOARD'));
   if(screen==='MECHANICAL')return !!(boot.user.isManagement||modules.includes('MECHANICAL'));
   if(screen==='USERS')return !!boot.user.isManagement;
