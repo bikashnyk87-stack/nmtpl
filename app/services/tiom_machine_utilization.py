@@ -1,0 +1,281 @@
+"""Read-only TIOM fleet utilization; single source for screen and workbook."""
+from collections import defaultdict, Counter
+from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
+from io import BytesIO
+from sqlalchemy import select, or_
+from app.models import Equipment, VehicleAlias, WbMovement, WbImportBatch, EquipmentAttendance
+from app.site_models import (EquipmentSiteAssignment, SiteAssetMeter, TiomMisReport,
+    TiomMisTripRow, TiomMisTripDetail, TiomMisReconciliation, TiomSourceDeployment)
+from app.maintenance_models import MaintenanceBreakdown
+from app.services.wb_mapping import norm_vehicle
+from app.services.tiom_shift_schedule import times_for_day
+from app.services.time_context import TZ, now_local
+
+CATEGORIES=("Tripper","Loader","Excavator","Dozer")
+SHIFTS=("A","B","C")
+ZERO=Decimal(0)
+
+def category(e):
+    t=str(e.type or "").upper()
+    g=str(e.group or "").upper()
+    if "DOZER" in t or "DOZAR" in t:return "Dozer"
+    if "EXCAV" in t:return "Excavator"
+    if "LOADER" in t or "LOADING"==g:return "Loader"
+    if "TANKER" in t or "TANKER" in g:return None
+    if any(k in t for k in ("TIPPER","TRIPPER","DUMPER","DUMP TRUCK")) or (g=="TRANSPORT" and str(e.machine_id).upper().startswith(("DT","DTV","DTE"))):return "Tripper"
+    return None
+
+def aware(t):
+    return t.replace(tzinfo=timezone.utc) if t.tzinfo is None else t
+
+def bounds(day,shift):
+    start,end=times_for_day(day,shift)
+    a=datetime.combine(day,start,TZ)
+    b=datetime.combine(day+timedelta(days=int(end<=start)),end,TZ)
+    return a,b
+
+def number(x):
+    return round(float(x),2) if x is not None else None
+
+def usage(m,limit):
+    if not m:return None
+    value=m.usage
+    if value is None and m.opening_reading is not None and m.closing_reading is not None:
+        value=m.closing_reading-m.opening_reading
+    if value is None:return None
+    v=Decimal(str(value))
+    return v if v.is_finite() and ZERO<=v<=limit else None
+
+def union_hours(intervals):
+    merged=[]
+    for a,b in sorted(intervals):
+        if b<=a:continue
+        if merged and a<=merged[-1][1]:
+            merged[-1]=(merged[-1][0],max(merged[-1][1],b))
+        else:merged.append((a,b))
+    return sum((Decimal(str((b-a).total_seconds()))/Decimal(3600) for a,b in merged),ZERO)
+
+def summarize(slots,kind):
+    known=[s for s in slots if s["hours"] is not None]
+    complete=bool(slots) and len(known)==len(slots)
+    hrs=sum((s["hours"] for s in known),ZERO)
+    scheduled=sum((s["scheduled"] for s in slots),ZERO)
+    trips=sum(s["trips"] for s in slots)
+    mt=sum((s["mt"] for s in slots),ZERO)
+    coverage=all(s["wb_complete"] for s in slots) and bool(slots)
+    production_ok=kind!="Dozer" and coverage
+    bd=sum((s["bd"] for s in slots),ZERO)
+    # No inferred zero hours, idle hours, or TPH on a partial HMR denominator.
+    return {"trips":trips if kind!="Dozer" and slots else None,
+        "tonnes":number(mt) if kind!="Dozer" and slots else None,
+        "hours":number(hrs) if complete else None,"knownHours":number(hrs) if known else None,
+        "scheduledHours":number(scheduled),"hmrKnown":len(known),"hmrExpected":len(slots),
+        "tph":number(mt/hrs) if complete and production_ok and hrs>0 else None,
+        "payload":number(mt/trips) if kind!="Dozer" and trips else None,
+        "utilization":number(100*hrs/scheduled) if complete and scheduled>0 else None,
+        "reportedBreakdownHours":number(bd) if slots else None,
+        "workingShifts":sum(1 for s in slots if (s["hours"] is not None and s["hours"]>0) or s["trips"]>0 or s["working"]),
+        "activities":sorted({v for s in slots for v in s["activities"]}),
+        "status":"No shift due" if not slots else ("HMR pending" if not complete else ("WB coverage pending" if kind!="Dozer" and not coverage else "Recorded"))}
+
+def snapshot(db,start,end,shifts,search="",now=None):
+    if end<start or (end-start).days>92:raise ValueError("Select up to 93 days.")
+    now=now or now_local()
+    if now.tzinfo is None:now=now.replace(tzinfo=TZ)
+    shifts=tuple(s for s in SHIFTS if s in shifts)
+    if not shifts:raise ValueError("No permitted shifts.")
+    days=[start+timedelta(days=i) for i in range((end-start).days+1)]
+    windows={(d,s):bounds(d,s) for d in days for s in shifts}
+    windows={k:v for k,v in windows.items() if v[0]<now}
+    def scope(model):
+        return select(model).where(model.operating_date>=start,model.operating_date<=end,model.shift.in_(shifts))
+    # Use TIOM site assignment when present; legacy unassigned equipment is
+    # included only with TIOM operational evidence in this period.
+    equipment={e.machine_id:e for e in db.scalars(select(Equipment)) if category(e)}
+    assignments=defaultdict(list)
+    for a in db.scalars(select(EquipmentSiteAssignment).where(
+            EquipmentSiteAssignment.active.is_(True),EquipmentSiteAssignment.effective_from<=end,
+            or_(EquipmentSiteAssignment.effective_to.is_(None),EquipmentSiteAssignment.effective_to>=start))):
+        assignments[a.machine_id].append(a)
+    def assigned(mid,day):
+        return any(a.site_id=="TIOM" and a.effective_from<=day and (a.effective_to is None or day<=a.effective_to) for a in assignments[mid])
+    def elsewhere(mid,day):
+        return any(a.site_id!="TIOM" and a.effective_from<=day and (a.effective_to is None or day<=a.effective_to) for a in assignments[mid])
+    meters={}
+    evidence=set()
+    for m in db.scalars(scope(SiteAssetMeter).where(SiteAssetMeter.site_id=="TIOM",SiteAssetMeter.meter_type=="HMR")):
+        key=(m.asset_id,m.operating_date,m.shift)
+        meters[key]=m;evidence.add(key)
+    attendance={}
+    for a in db.scalars(scope(EquipmentAttendance)):
+        key=(a.machine_id,a.operating_date,a.shift)
+        attendance[key]=a
+        if a.machine_id in equipment and not elsewhere(a.machine_id,a.operating_date):evidence.add(key)
+    activities=defaultdict(set)
+    for a in db.scalars(scope(TiomSourceDeployment).where(TiomSourceDeployment.active.is_(True))):
+        key=(a.machine_id,a.operating_date,a.shift)
+        activities[key].add(str(a.activity or "Deployment")+" · "+str(a.source_location_id or ""))
+        evidence.add(key)
+    batches=defaultdict(list)
+    for b in db.scalars(scope(WbImportBatch).where(WbImportBatch.status=="CONFIRMED",WbImportBatch.confirmed_at.is_not(None))):
+        batches[(b.operating_date,b.shift)].append(b)
+    active={k:bs[0] for k,bs in batches.items() if len(bs)==1 and k in windows}
+    alias=defaultdict(set)
+    for e in equipment.values():
+        if category(e)=="Tripper":
+            for v in (e.machine_id,e.vehicle_no,e.door_no):
+                if norm_vehicle(v):alias[norm_vehicle(v)].add(e.machine_id)
+    for a in db.scalars(select(VehicleAlias).where(VehicleAlias.active.is_(True))):
+        if a.machine_id in equipment and category(equipment[a.machine_id])=="Tripper":
+            alias[norm_vehicle(a.alias)].add(a.machine_id)
+    wb={}
+    by_number=defaultdict(list)
+    batch_ids=[b.batch_id for b in active.values()]
+    if batch_ids:
+        for w in db.scalars(select(WbMovement).where(WbMovement.batch_id.in_(batch_ids),WbMovement.row_status=="VALID")):
+            by_number[str(w.movement_no or "").strip()].append(w)
+    issues=Counter()
+    production=defaultdict(lambda:{"trips":0,"mt":ZERO})
+    def add(mid,w):
+        key=(mid,w.operating_date,w.shift)
+        production[key]["trips"]+=1;production[key]["mt"]+=Decimal(w.net_kg)/1000
+        evidence.add(key)
+    for n,rows in by_number.items():
+        if not n or len(rows)!=1:
+            issues["Duplicate or missing WB identity"]+=len(rows);continue
+        w=rows[0]
+        if (w.operating_date,w.shift) not in active or w.net_kg is None or w.net_kg<=0:
+            issues["Invalid WB movement"]+=1;continue
+        wb[w.movement_key]=w
+        candidates=alias[norm_vehicle(w.vehicle_raw)]
+        mid=w.vehicle_id if w.vehicle_id in equipment and category(equipment[w.vehicle_id])=="Tripper" else None
+        if mid and candidates and mid not in candidates:mid=None
+        if not mid and len(candidates)==1:mid=next(iter(candidates))
+        if mid and not elsewhere(mid,w.operating_date):add(mid,w)
+        else:issues["WB vehicle unmapped"]+=1
+    # Loader/excavator quantities are actual WB tonnes attributed once via an
+    # exact submitted, same-shift MIS link. No arbitrary source allocation.
+    linked=defaultdict(list)
+    for rec,row,rep,detail in db.execute(select(TiomMisReconciliation,TiomMisTripRow,TiomMisReport,TiomMisTripDetail)
+        .join(TiomMisTripRow,TiomMisTripRow.row_id==TiomMisReconciliation.row_id)
+        .join(TiomMisReport,TiomMisReport.report_id==TiomMisTripRow.report_id)
+        .join(TiomMisTripDetail,TiomMisTripDetail.row_id==TiomMisTripRow.row_id)
+        .where(TiomMisReport.operating_date>=start,TiomMisReport.operating_date<=end,
+            TiomMisReport.shift.in_(shifts),TiomMisReport.status=="SUBMITTED",
+            TiomMisReconciliation.wb_movement_key.is_not(None))):
+        if rec.wb_movement_key in wb:linked[rec.wb_movement_key].append((rec,rep,detail))
+    for key,w in wb.items():
+        links=linked[key]
+        if len(links)!=1:
+            issues["WB loading machine not uniquely linked"]+=1;continue
+        rec,rep,detail=links[0];mid=detail.machine_id
+        if ((rep.operating_date,rep.shift)!=(w.operating_date,w.shift)
+                or rec.match_status!="MATCHED" or mid not in equipment
+                or category(equipment[mid]) not in ("Loader","Excavator")
+                or elsewhere(mid,w.operating_date)
+                or (rep.vehicle_id!=w.vehicle_id and rep.vehicle_id not in alias[norm_vehicle(w.vehicle_raw)])):
+            issues["WB loading link incomplete or conflicting"]+=1;continue
+        add(mid,w)
+    # Clip and union overlapping reported mechanical intervals per shift.
+    breakdown=defaultdict(list)
+    if windows:
+        low=min(v[0] for v in windows.values());high=min(now,max(v[1] for v in windows.values()))
+        for b in db.scalars(select(MaintenanceBreakdown).where(MaintenanceBreakdown.site_id=="TIOM",
+            MaintenanceBreakdown.reported_at<high,
+            or_(MaintenanceBreakdown.released_at.is_(None),MaintenanceBreakdown.released_at>low))):
+            a=aware(b.reported_at);z=aware(b.released_at) if b.released_at else now
+            for (day,sh),(left,right) in windows.items():
+                lo=max(a,left);hi=min(z,right,now)
+                if hi>lo:
+                    key=(b.asset_id,day,sh);breakdown[key].append((lo,hi));evidence.add(key)
+    groups={kind:[] for kind in CATEGORIES}
+    all_slots=defaultdict(lambda:defaultdict(list))
+    query=str(search or "").strip().casefold()
+    for mid,e in sorted(equipment.items()):
+        kind=category(e)
+        eligible=any(assigned(mid,d) for d in days) or any(key[0]==mid for key in evidence)
+        if not eligible:continue
+        label=" · ".join(dict.fromkeys(str(v) for v in (mid,e.door_no,e.vehicle_no) if v))
+        if query and query not in (" "+label+" "+str(e.type)).casefold():continue
+        per=defaultdict(list)
+        for (d,sh),(a,b) in windows.items():
+            key=(mid,d,sh)
+            if elsewhere(mid,d) and not assigned(mid,d):continue
+            if not assigned(mid,d) and key not in evidence:continue
+            if not e.active and key not in evidence:continue
+            scheduled=Decimal(str((b-a).total_seconds()))/3600
+            hours=usage(meters.get(key),scheduled)
+            att=attendance.get(key)
+            if hours is None and att and str(att.meter_type or "").upper()=="HMR":
+                class Meter:pass
+                mm=Meter();mm.usage=att.run_meter;mm.opening_reading=att.opening_meter;mm.closing_reading=att.closing_meter
+                hours=usage(mm,scheduled)
+            p=production[key]
+            slot={"hours":hours,"scheduled":scheduled,"trips":p["trips"],"mt":p["mt"],
+                  "bd":union_hours(breakdown[key]),"activities":activities[key],
+                  "working":bool(att and att.status=="PRESENT" and att.condition=="WORKING"),
+                  "wb_complete":(d,sh) in active and b<=now}
+            per[sh].append(slot);all_slots[kind][sh].append(slot)
+        flat=[s for sh in shifts for s in per[sh]]
+        if not flat:continue
+        groups[kind].append({"machineId":mid,"label":label,"type":e.type,
+            "shifts":{sh:summarize(per[sh],kind) for sh in shifts},"total":summarize(flat,kind)})
+    summary={kind:{"fleet":len(groups[kind]),
+        "shifts":{sh:summarize(all_slots[kind][sh],kind) for sh in shifts},
+        "total":summarize([s for sh in shifts for s in all_slots[kind][sh]],kind)} for kind in CATEGORIES}
+    return {"fromDate":str(start),"toDate":str(end),"shifts":list(shifts),"groups":groups,
+        "summary":summary,"issues":dict(issues),"confirmedSlots":len(active),
+        "expectedSlots":len(windows),"notes":[
+        "Tripper trips/MT: valid confirmed WB only. Loader/excavator: actual WB MT attributed by exact submitted same-shift MIS links, not total mine production.",
+        "Working hours: central HMR, then explicit attendance HMR. Missing or invalid HMR stays pending; TPH and utilization require complete hours.",
+        "Utilization = verified HMR hours / selected scheduled shift hours. Reported breakdown is recorded interval overlap; unrecorded downtime and idle time are not inferred.",
+        "Fleet includes effective TIOM assignments and legacy machines with TIOM period evidence; other-site machines excluded. All values respect selected permitted shifts."]}
+
+METRICS={"Tripper":[("trips","Trips"),("tonnes","MT"),("hours","Hrs"),("tph","TPH"),("payload","Payload MT"),("utilization","Util %")],
+         "Loader":[("trips","Trips"),("tonnes","MT"),("hours","Hrs"),("tph","TPH"),("utilization","Util %")],
+         "Excavator":[("trips","Trips"),("tonnes","MT"),("hours","Hrs"),("tph","TPH"),("utilization","Util %")],
+         "Dozer":[("hours","Hrs"),("reportedBreakdownHours","BD hrs"),("utilization","Util %")]}
+def workbook(data,book=None):
+    from openpyxl import Workbook
+    from openpyxl.styles import Font,PatternFill,Alignment
+    from openpyxl.utils import get_column_letter
+    if book is None:
+        book=Workbook();ws=book.active;ws.title="Machine Utilization"
+    else:ws=book.create_sheet("Machine Utilization")
+    def safe(v):
+        return "'"+v if isinstance(v,str) and v.lstrip().startswith(("=","+","-","@")) else v
+    def write(values,header=False):
+        ws.append([safe(v) for v in values])
+        if header:
+            for c in ws[ws.max_row]:
+                c.fill=PatternFill("solid",fgColor="164E63");c.font=Font(color="FFFFFF",bold=True)
+    write(["TIOM Machine Utilization",data["fromDate"],data["toDate"]],True)
+    write(["Category","Fleet","Shift","Trips","MT","Working hours","TPH","Payload MT","Util %","Reported BD hrs","HMR coverage"],True)
+    for kind in CATEGORIES:
+        summary=data["summary"][kind]
+        for sh in data["shifts"]+["Total"]:
+            m=summary["total"] if sh=="Total" else summary["shifts"][sh]
+            write([kind,summary["fleet"],sh]+[m[k] for k in ("trips","tonnes","hours","tph","payload","utilization","reportedBreakdownHours")]+[f'{m["hmrKnown"]}/{m["hmrExpected"]}'])
+    for kind in CATEGORIES:
+        ws.append([]);write([kind.upper()+" PRODUCTIVITY"],True)
+        fields=METRICS[kind]+[("hmrCoverage","HMR coverage"),("status","Status")]
+        columns=data["shifts"]+["Total"]
+        write(["Machine","Type"]+[f"{sh} {label}" for sh in columns for key,label in fields]+(["Activities"] if kind=="Dozer" else []),True)
+        for row in data["groups"][kind]+[{"label":"CATEGORY TOTAL","type":"","shifts":data["summary"][kind]["shifts"],"total":data["summary"][kind]["total"]}]:
+            values=[row["label"],row["type"]]
+            for sh in columns:
+                m=row["total"] if sh=="Total" else row["shifts"][sh]
+                values.extend(f'{m["hmrKnown"]}/{m["hmrExpected"]}' if k=="hmrCoverage" else m[k] for k,_ in fields)
+            if kind=="Dozer":values.append("; ".join(row["total"]["activities"]))
+            write(values)
+    ws.append([]);write(["Coverage / data quality"],True)
+    write(["Confirmed WB slots",data["confirmedSlots"],"Started slots",data["expectedSlots"]])
+    for k,v in data["issues"].items():write([k,v])
+    for note in data["notes"]:write([note])
+    ws.freeze_panes="C3"
+    for i in range(1,ws.max_column+1):ws.column_dimensions[get_column_letter(i)].width=24 if i<=2 else 15
+    for cells in ws.iter_rows():
+        for c in cells:
+            if isinstance(c.value,float):c.number_format="#,##0.00"
+    return book

@@ -49,6 +49,7 @@ function allowedScreen(boot,screen){
   if(!boot||!boot.user)return false;
   const modules=boot.user.modules||[];
   if(screen==='HOME')return true;
+  if(screen==='MACHINE_UTILIZATION')return modules.includes('DASHBOARD');
   if(screen==='VOLVO')return !!(boot.user.isManagement||modules.includes('DASHBOARD'));
   if(screen==='MECHANICAL')return !!(boot.user.isManagement||modules.includes('MECHANICAL'));
   if(screen==='USERS')return !!boot.user.isManagement;
@@ -92,7 +93,7 @@ function render(screen){
   S.screen=screen;try{if(S.boot)sessionStorage.setItem(screenStateKey(S.boot),screen)}catch(_){}
   document.querySelectorAll('#nav button').forEach(b=>b.classList.remove('active'));
   const button=document.getElementById('nav_'+screen);if(button)button.classList.add('active');
-  ({VOLVO:renderVolvo,DASHBOARD:renderDashboard,HOME:renderHome,ATTENDANCE:renderAttendance,SHIFT_CONTROL:renderShiftControl,PRODUCTION:renderProduction,WB:renderWb,HSD:renderHsd,MASTERS:renderMasters,MECHANICAL:window.renderMechanical,USERS:renderUsers}[screen]||renderHome)();
+  ({VOLVO:renderVolvo,DASHBOARD:renderDashboard,HOME:renderHome,ATTENDANCE:renderAttendance,SHIFT_CONTROL:renderShiftControl,PRODUCTION:renderProduction,WB:renderWb,HSD:renderHsd,MASTERS:renderMasters,MECHANICAL:window.renderMechanical,MACHINE_UTILIZATION:window.renderMachineUtilization,USERS:renderUsers}[screen]||renderHome)();
   window.scrollTo(0,0);
 }
 function renderHome(){
