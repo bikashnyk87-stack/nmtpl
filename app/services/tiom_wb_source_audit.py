@@ -252,6 +252,19 @@ def run_source_audit(engine, start: date, end: date, emit=print):
             committed.pop("shifts",None)
             recovery["execution"]=committed
             emit("TIOM_WB_NOV_RECOVERY_EXECUTED="+json.dumps(committed,default=str))
+    period_execution = None
+    if os.getenv("TIOM_WB_PERIOD_RECOVERY_APPLY","").strip():
+        from app.services.tiom_wb_period_recovery import TOKEN,START,END,execute_period_recovery
+        if os.getenv("TIOM_WB_PERIOD_RECOVERY_APPLY").strip()!=TOKEN or (start,end)!=(START,END):
+            raise ValueError("Invalid explicit full-period recovery activation")
+        if len(records)!=46991 or counts.get("source_unique_valid")!=46991 or errors!=4 or rejected!=51:
+            raise ValueError("Original source inventory changed; recovery not applied")
+        try:
+            period_execution=execute_period_recovery(engine,records)
+            emit("TIOM_WB_PERIOD_RECOVERY_EXECUTED="+json.dumps(period_execution,default=str))
+        except ValueError as exc:
+            emit("TIOM_WB_PERIOD_RECOVERY_BLOCKED="+str(exc))
+            raise
     return {"from":start.isoformat(),"to":end.isoformat(),"messages":len(set(messages)),
             "parsed_files":files,"errors":errors,"rejected_rows":rejected,
-            "source_ids":len(records),**counts,"period_preflight":period_plan,"recovery_plan":recovery,"production_data_modified":bool(recovery and recovery.get("execution",{}).get("production_data_modified"))}
+            "source_ids":len(records),**counts,"period_preflight":period_plan,"period_execution":period_execution,"recovery_plan":recovery,"production_data_modified":bool((period_execution or {}).get("production_data_modified") or (recovery and recovery.get("execution",{}).get("production_data_modified")))}
