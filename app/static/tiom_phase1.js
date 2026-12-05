@@ -159,7 +159,8 @@
       if(current.length!==all.length||current.some(x=>!all.some(y=>y.id===x.id)))comboReplace(id,all,selected);
     }
   };
-  window.saveDeployments=function(afterSave){
+  window.saveDeployments=function(){
+    const afterSave=arguments[0];
     const rows=deploymentRows().filter(r=>r.sourceLocationId||r.machineId);
     const previous=new Map((T.mis?.deployments||[]).map(r=>[r.deploymentId,r]));
     const changed=rows.map(r=>({row:r,old:previous.get(r.deploymentId)})).filter(x=>x.old&&x.row.sourceLocationId&&x.row.sourceLocationId!==x.old.sourceLocationId);
@@ -182,25 +183,27 @@
   }
   function renderMachineHistory(){
     const rows=T.mis?.deployments||[], groups=new Map();
+    const start=T.mis?.shiftStart||'06:00';
+    const minute=t=>{if(!t)return -1;const [h,m]=t.split(':').map(Number);return h*60+m+(t<start?1440:0)};
     for(const r of rows){if(!groups.has(r.machineId))groups.set(r.machineId,[]);groups.get(r.machineId).push(r)}
-    const body=[...groups.entries()].map(([id,rs])=>'<tr><td><b>'+safe(rs[0].machineLabel||id)+'</b></td><td>'+rs.map(r=>safe(r.sourceLabel||r.sourceLocationId)+' ('+safe(r.fromTime||T.mis.shiftStart||'shift start')+'–'+safe(r.toTime||T.mis.shiftEnd||'shift end')+')').join(' → ')+'</td><td>'+safe(rs[0].hrsRun??'—')+'</td></tr>').join('');
+    const body=[...groups.entries()].map(([id,rs])=>{rs.sort((a,b)=>minute(a.fromTime)-minute(b.fromTime));return '<tr><td><b>'+safe(rs[0].machineLabel||id)+'</b></td><td>'+rs.map(r=>safe(r.sourceLabel||r.sourceLocationId)+' ('+safe(r.fromTime||T.mis.shiftStart||'shift start')+'–'+safe(r.toTime||T.mis.shiftEnd||'shift end')+')').join(' → ')+'</td><td>'+safe(rs[0].hrsRun??'—')+'</td></tr>'}).join('');
     html('tm_machine_history',body?'<details open><summary><b>Machine location history · '+groups.size+' machines</b></summary><div class="table-wrap"><table class="tiom-entry-table"><thead><tr><th>Machine</th><th>Location / effective time</th><th>Shift HMR</th></tr></thead><tbody>'+body+'</tbody></table></div></details>':'');
   }
-  window.transferDeploymentRow=function(i){
-    const row=deploymentRows()[i];
-    if(!row?.machineId||!row.sourceLocationId){toast('Select machine and source first.',true);return}
-    // Save all pending setup edits explicitly before a move, so a refresh
-    // cannot discard another row. An actual move is never a source rewrite.
-    const saved=(T.mis?.deployments||[]).find(r=>r.deploymentId===row.deploymentId);
+  function hasDirtyMachineSetup(){
     const normalize=x=>String(x??'');
     const fields=['sourceLocationId','machineId','operatorId','activity','fromTime','toTime','openingHmr','closingHmr','meterNote','meterReset'];
     const seen=new Set();
-    const dirty=deploymentRows().filter(r=>r.machineId||r.sourceLocationId).some(r=>{
+    return deploymentRows().filter(r=>r.machineId||r.sourceLocationId).some(r=>{
       const old=(T.mis?.deployments||[]).find(x=>x.deploymentId===r.deploymentId);
       const repeated=seen.has(r.machineId);seen.add(r.machineId);
       return !old||fields.some(k=>!(repeated&&['openingHmr','closingHmr','meterReset','meterNote'].includes(k))&&normalize(r[k])!==normalize(old[k]));
     });
-    if(!saved||dirty){
+  }
+  window.transferDeploymentRow=function(i){
+    const row=deploymentRows()[i];
+    if(!row?.machineId||!row.sourceLocationId){toast('Select machine and source first.',true);return}
+    const saved=(T.mis?.deployments||[]).find(r=>r.deploymentId===row.deploymentId);
+    if(!saved||hasDirtyMachineSetup()){
       if(!confirm('Save pending Machine Setup changes before transferring? For a real move keep the original Source until the transfer.'))return;
       window.saveDeployments(result=>{
         const match=(result.rows||[]).find(r=>r.deploymentId===row.deploymentId)||(result.rows||[]).find(r=>r.machineId===row.machineId&&r.sourceLocationId===row.sourceLocationId&&!r.toTime);
@@ -227,8 +230,7 @@
     if(T.misEditMode||(!['SUBMITTED','VOID'].includes(T.misReportStatus)&&(v('tm_vehicle')||collectTripRows().some(r=>r.materialId||r.sourceLocationId||r.destinationLocationId||r.machineId||r.wbMovementKey||r.loadingTime||r.unloadingTime)))){
       if(!confirm('Switch report? Unsaved changes in the current report will be discarded. Save first if needed.'))return;
     }
-    try{localStorage.removeItem(misDraftKey())}catch(_){}
-    loadMisReport(r.reportId,!!edit);
+    loadMisReport(r.reportId,!!edit,true);
     q('tm_driver_panel')?.scrollIntoView({block:'nearest'});
   };
 
@@ -254,7 +256,10 @@
   // grid's hidden IDs (or a restored local driver draft). A machine entered
   // 06:00–14:00 is still eligible for an earlier audited changeover.
   window.openMachineTransfer=function(preselect=''){
-    if(!preselect&&deploymentRows().some(r=>(r.machineId||r.sourceLocationId)&&!r.deploymentId)){toast('Save new Machine Setup rows first or click the transfer arrow on that machine.',true);return}
+    if(!preselect&&hasDirtyMachineSetup()){
+      if(!confirm('Save pending Machine Setup changes before transferring?'))return;
+      window.saveDeployments(()=>window.openMachineTransfer());return;
+    }
     const panel=q('tm_transfer_panel'),date=v('tm_date'),shift=v('tm_shift');
     if(!panel)return;
     panel.hidden=false;
@@ -598,9 +603,9 @@
   };
   window.clearMisForm=function(){if(!confirm('Clear this driver shift form? Unsaved entries in this form will be removed.'))return;try{localStorage.removeItem(misDraftKey())}catch(_){}resetMisEditState();T.misReportId='';T.pendingMisReportId='';T.misReportStatus='';T.currentMisReport=null;T.depRows=Math.max(1,(T.mis?.deployments||[]).length);T.misRows=15;T.lastVehicleId='';setMisContextLocked(false);renderMisDesk()};
   window.newMisReport=function(){resetMisEditState();T.misReportId='';T.pendingMisReportId='';T.misReportStatus='';T.currentMisReport=null;T.depRows=Math.max(1,(T.mis?.deployments||[]).length);T.misRows=15;T.lastVehicleId='';setMisContextLocked(false);renderMisDesk()};
-  window.loadMisReport=function(id,unlockAfter){
+  window.loadMisReport=function(id,unlockAfter,clearLocalDraft=false){
     resetMisEditState();
-    appRun(function(r){T.misReportId=id;T.misReportStatus=r.status||'';T.currentMisReport=r;fillMisForm(r,false);const b=q('mis_status_badge');if(b)b.textContent=r.status+(r.version?' · v'+r.version:'');loadTiomWbSuggestions(false);if(unlockAfter&&r.status==='SUBMITTED')setTimeout(requestMisEdit,0)},function(e){toast(e.message,true)}).getTiomMisReport({reportId:id})
+    appRun(function(r){if(clearLocalDraft){try{localStorage.removeItem(misDraftKey())}catch(_){}}T.misReportId=id;T.misReportStatus=r.status||'';T.currentMisReport=r;fillMisForm(r,false);const b=q('mis_status_badge');if(b)b.textContent=r.status+(r.version?' · v'+r.version:'');loadTiomWbSuggestions(false);if(unlockAfter&&r.status==='SUBMITTED')setTimeout(requestMisEdit,0)},function(e){toast(e.message,true)}).getTiomMisReport({reportId:id})
   };
   function renderMisViewNav(r){
     var old=q('mis_view_nav');if(old)old.remove();
