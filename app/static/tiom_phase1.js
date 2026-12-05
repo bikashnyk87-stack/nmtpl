@@ -78,7 +78,7 @@
     html('tiom_prod_body',`<div class="tiom-mis-toolbar"><b>MIS DRIVER SHIFT ENTRY</b><label>Date<input id="tm_date" type="date" value="${safe(d?.date||S.boot.today)}"></label><label>Shift<select id="tm_shift">${shiftOpts(d?.shift||S.boot.shift)}</select></label><button id="tm_load" class="btn primary small" onclick="loadTiomMis()">Load</button><span id="tm_draft_state" class="tiom-state"></span></div><div id="tiom_mis_body"><div class="loading">Loading MIS entry…</div></div>`);
     loadTiomMis();
   }
-  window.loadTiomMis=function(){appRun(function(d){T.mis=d;T.misReportId='';T.pendingMisReportId='';T.misReportStatus='';T.currentMisReport=null;T.depRows=Math.max(20,(d.deployments||[]).length);T.misRows=15;renderMisDesk();setTimeout(()=>{draftRestore();if(T.openReportAfterLoad){const id=T.openReportAfterLoad,unlock=T.unlockAfterLoad;T.openReportAfterLoad='';T.unlockAfterLoad=false;loadMisReport(id,unlock)}},0)},function(e){html('tiom_mis_body',`<div class="bad">${safe(e.message)}</div>`)}).getTiomMisDesk({date:v('tm_date')||S.boot.today,shift:v('tm_shift')||S.boot.shift})};
+  window.loadTiomMis=function(){appRun(function(d){T.mis=d;T.misReportId='';T.pendingMisReportId='';T.misReportStatus='';T.currentMisReport=null;T.depRows=Math.max(1,(d.deployments||[]).length);T.misRows=15;renderMisDesk();setTimeout(()=>{draftRestore();if(T.openReportAfterLoad){const id=T.openReportAfterLoad,unlock=T.unlockAfterLoad;T.openReportAfterLoad='';T.unlockAfterLoad=false;loadMisReport(id,unlock)}},0)},function(e){html('tiom_mis_body',`<div class="bad">${safe(e.message)}</div>`)}).getTiomMisDesk({date:v('tm_date')||S.boot.today,shift:v('tm_shift')||S.boot.shift})};
 
   function renderMisDesk(){
     const d=T.mis;if(!d)return;
@@ -87,7 +87,7 @@
       <div class="tiom-mini-rule"><span><b>Simple entry:</b> RL comes from Source Location automatically. WB-linked rows use WB weight; manual trips use the approved material factors (including Sub-grade, Lumps and Boulder).</span>${factors}${S.boot.user.isManagement?'<button class="link-btn" onclick="toggleFactorEditor()">Edit rules</button>':''}</div><div id="factor_editor"></div>
 
       <div class="panel tiom-sap-card" id="tm_driver_panel">
-        <div class="tiom-card-title"><div><b>TRUCK / DRIVER</b><span>Select once for this shift report.</span></div><span id="mis_status_badge" class="status ok">NEW</span></div>
+        <div class="tiom-card-title"><div><b>TRUCK / DRIVER</b><span>Enter a new report or reopen a saved shift entry below.</span></div><span id="mis_status_badge" class="status ok">NEW</span></div>
         <div class="tiom-driver-grid">
           <label>Tripper / Dumper${combo('tm_vehicle',d.vehicles||[],'','misVehicleChanged();draftSave()','Truck / door / registration')}</label>
           <label>Driver / Operator${combo('tm_operator',d.operators||[],'','draftSave()','Driver name / ID')}</label>
@@ -114,10 +114,11 @@
 
       <div class="tiom-actionbar"><button class="btn ghost" onclick="clearMisForm()">Clear Form</button><span class="spacer"></span><button id="tm_save_draft" class="btn secondary" onclick="saveMis(false)">Save Draft</button><button id="tm_submit" class="btn primary" onclick="saveMis(true)">Submit Shift Report</button><button class="btn secondary" onclick="newMisReport()">New Report</button></div>
 
+      <div class="panel tiom-sap-card" id="tm_shift_entries"></div>
       <details open id="tm_dep_panel" class="panel tiom-sap-card tiom-deployment-card">
-        <summary><b>EXCAVATOR / LOADER / PLANT / CRUSHER HMR</b> <span class="note">Optional — trips automatically register Source ↔ Loader/Excavator.</span></summary>
-        <div class="tiom-card-title"><div><span>Wrong source? Select the correct Source and Save (reason required). For a real move, use Transfer Equipment.</span></div><div><button class="btn secondary tiny" onclick="addDeploymentRow()">+ Row</button><button type="button" class="btn secondary tiny" onclick="openMachineTransfer()">↪ Transfer Equipment</button><button class="btn primary tiny" onclick="saveDeployments()">Save Machine Setup</button><button class="btn secondary tiny" onclick="render('MECHANICAL')">Record Breakdown →</button></div></div>
-        <div id="tm_transfer_panel" class="tm-transfer-panel panel" hidden></div><div class="table-wrap tiom-deploy-scroll"><table class="tiom-entry-table tiom-deploy-table"><thead><tr><th>#</th><th>Source / RL</th><th>Equipment / Machine</th><th>Operator Name</th><th>Activity</th><th>HMR Open</th><th>HMR Close</th><th>Run</th><th>Reset</th><th>Note</th></tr></thead><tbody id="tm_dep_rows"></tbody></table></div>
+        <summary><b>EXCAVATOR / LOADER / PLANT / CRUSHER HMR</b> <span class="note">One HMR per machine per shift. Transfer from its row; location history stays below.</span></summary>
+        <div class="tiom-card-title"><div><span>Wrong source? Select the correct Source and Save (reason required). For a real move, use Transfer Equipment.</span></div><div><button class="btn secondary tiny" onclick="addDeploymentRow()">+ Machine</button><button type="button" class="btn secondary tiny" onclick="openMachineTransfer()">↪ Transfer Equipment</button><button class="btn primary tiny" onclick="saveDeployments()">Save Machine Setup</button><button class="btn secondary tiny" onclick="render('MECHANICAL')">Record Breakdown →</button></div></div>
+        <div id="tm_transfer_panel" class="tm-transfer-panel panel" hidden></div><div id="tm_machine_history"></div><div class="table-wrap tiom-deploy-scroll"><table class="tiom-entry-table tiom-deploy-table"><thead><tr><th>#</th><th>Source / RL</th><th>Equipment / Machine</th><th>Operator Name</th><th>Activity</th><th>HMR Open</th><th>HMR Close</th><th>Run</th><th>Reset</th><th>Note</th></tr></thead><tbody id="tm_dep_rows"></tbody></table></div>
       </details>
 
       <details class="panel tiom-sap-card">
@@ -127,7 +128,7 @@
         <div id="tm_summary"></div>${recipientEditor('tm_recipients',d.managementRecipients||[])}
       </details>`);
     q('tm_driver_panel')?.before(q('tm_dep_panel'));
-    renderDeploymentRows();deploymentChanged();renderMisRows();for(let i=0;i<T.misRows;i++){updateMisQty(i);updateLead(i)}renderMisSummaryCompare(d.summaryToday||d.summary,d.summaryRange||d.summary);wireKmrCalc();
+    renderDeploymentRows();renderMachineHistory();renderShiftEntries();deploymentChanged();renderMisRows();for(let i=0;i<T.misRows;i++){updateMisQty(i);updateLead(i)}renderMisSummaryCompare(d.summaryToday||d.summary,d.summaryRange||d.summary);wireKmrCalc();
   }
 
   function faceRows(){const rows=[];for(let i=0;i<T.faceRows;i++)rows.push({sourceLocationId:v('tf_src_'+i),benchRl:v('tf_rl_'+i),notes:v('tf_note_'+i)});return rows}
@@ -140,7 +141,7 @@
   function deploymentRows(){const rows=[];for(let i=0;i<T.depRows;i++)rows.push({deploymentId:v('td_id_'+i),sourceLocationId:v('td_src_'+i),machineId:v('td_mac_'+i),operatorId:v('td_op_'+i),activity:v('td_act_'+i),fromTime:v('td_from_'+i),toTime:v('td_to_'+i),openingHmr:v('td_hopen_'+i),closingHmr:v('td_hclose_'+i),meterReset:q('td_reset_'+i)?.checked||false,meterNote:v('td_note_'+i),notes:v('td_note_'+i)});return rows}
   function deploymentHmrCalc(i){const a=parseFloat(v('td_hopen_'+i)),b=parseFloat(v('td_hclose_'+i)),reset=q('td_reset_'+i)?.checked;const el=q('td_hrun_'+i);if(el)el.textContent=Number.isFinite(a)&&Number.isFinite(b)&&b>=a&&!reset?n(b-a):(reset?'RESET':'—')}
   window.deploymentMachineChanged=function(i){const x=((T.mis?.deploymentMachines||T.mis?.machines)||[]).find(a=>a.id===v('td_mac_'+i));if(x&&x.previousHmr!=null&&!v('td_hopen_'+i)){q('td_hopen_'+i).value=x.previousHmr;deploymentHmrCalc(i)}deploymentChanged()};
-  function renderDeploymentRows(existing){const d=T.mis,rows=existing||d?.deployments||[];let h='';const acts=d?.activities||[];for(let i=0;i<T.depRows;i++){const r=rows[i]||{},act=r.activity||acts[0]?.id||'';const aopts='<option value="">Activity…</option>'+acts.map(x=>`<option value="${safe(x.id)}" ${x.id===act?'selected':''}>${safe(x.label||x.id)}</option>`).join('');h+=`<tr><td>${i+1}<input type="hidden" id="td_id_${i}" value="${safe(r.deploymentId||'')}"><input type="hidden" id="td_from_${i}" value="${safe(r.fromTime||'')}"><input type="hidden" id="td_to_${i}" value="${safe(r.toTime||'')}"></td><td>${combo('td_src_'+i,d.deploymentLocations||d.sourceLocations||[],r.sourceLocationId,'deploymentChanged()','Source')}</td><td>${combo('td_mac_'+i,d.deploymentMachines||d.machines||[],r.machineId,`deploymentMachineChanged(${i})`,'Equipment / Machine')}</td><td>${combo('td_op_'+i,d.operators||[],r.operatorId||'','deploymentChanged()','Operator name / ID')}</td><td><select id="td_act_${i}" onchange="deploymentChanged()">${aopts}</select></td><td><input id="td_hopen_${i}" class="hmr-input" type="number" inputmode="decimal" step="0.01" value="${r.openingHmr??''}" oninput="deploymentHmrCalc(${i})"></td><td><input id="td_hclose_${i}" class="hmr-input" type="number" inputmode="decimal" step="0.01" value="${r.closingHmr??''}" oninput="deploymentHmrCalc(${i})"></td><td id="td_hrun_${i}" class="hmr-run">${r.hrsRun!=null?n(r.hrsRun):(r.meterReset?'RESET':'—')}</td><td class="hmr-reset"><input id="td_reset_${i}" type="checkbox" ${r.meterReset?'checked':''} onchange="deploymentHmrCalc(${i})" title="Meter reset / rollover"></td><td><input id="td_note_${i}" value="${safe(r.meterNote||r.notes||'')}" placeholder="Remark / reset reason"></td></tr>`}html('tm_dep_rows',h);for(let i=0;i<T.depRows;i++)deploymentHmrCalc(i)}
+  function renderDeploymentRows(existing){const d=T.mis,rows=existing||d?.deployments||[];let h='';const acts=d?.activities||[],meterSeen=new Set();for(let i=0;i<T.depRows;i++){const r=rows[i]||{},repeat=!!r.machineId&&meterSeen.has(r.machineId);if(r.machineId)meterSeen.add(r.machineId);const act=r.activity||acts[0]?.id||'';const aopts='<option value="">Activity…</option>'+acts.map(x=>`<option value="${safe(x.id)}" ${x.id===act?'selected':''}>${safe(x.label||x.id)}</option>`).join('');h+=`<tr><td>${i+1}<input type="hidden" id="td_id_${i}" value="${safe(r.deploymentId||'')}"><input type="hidden" id="td_from_${i}" value="${safe(r.fromTime||'')}"><input type="hidden" id="td_to_${i}" value="${safe(r.toTime||'')}"><button type="button" class="btn secondary tiny" onclick="transferDeploymentRow(${i})" title="Transfer this machine">↪</button></td><td>${combo('td_src_'+i,d.deploymentLocations||d.sourceLocations||[],r.sourceLocationId,'deploymentChanged()','Source')}</td><td>${combo('td_mac_'+i,d.deploymentMachines||d.machines||[],r.machineId,`deploymentMachineChanged(${i})`,'Equipment / Machine')}</td><td>${combo('td_op_'+i,d.operators||[],r.operatorId||'','deploymentChanged()','Operator name / ID')}</td><td><select id="td_act_${i}" onchange="deploymentChanged()">${aopts}</select></td><td><input id="td_hopen_${i}" class="hmr-input" type="number" inputmode="decimal" step="0.01" value="${repeat?'':r.openingHmr??''}" ${repeat?'disabled title="Shift HMR is on the first machine row"':''} oninput="deploymentHmrCalc(${i})"></td><td><input id="td_hclose_${i}" class="hmr-input" type="number" inputmode="decimal" step="0.01" value="${repeat?'':r.closingHmr??''}" ${repeat?'disabled title="Shift HMR is on the first machine row"':''} oninput="deploymentHmrCalc(${i})"></td><td id="td_hrun_${i}" class="hmr-run">${r.hrsRun!=null?n(r.hrsRun):(r.meterReset?'RESET':'—')}</td><td class="hmr-reset"><input id="td_reset_${i}" type="checkbox" ${!repeat&&r.meterReset?'checked':''} ${repeat?'disabled':''} onchange="deploymentHmrCalc(${i})" title="Meter reset / rollover"></td><td><input id="td_note_${i}" value="${safe(r.meterNote||r.notes||'')}" placeholder="Remark / reset reason"></td></tr>`}html('tm_dep_rows',h);for(let i=0;i<T.depRows;i++)deploymentHmrCalc(i)}
   window.addDeploymentRow=function(){const old=deploymentRows();T.depRows=Math.min(50,T.depRows+1);renderDeploymentRows(old);deploymentChanged()};
   window.deploymentChanged=function(){
     const rows=deploymentRows();
@@ -158,7 +159,7 @@
       if(current.length!==all.length||current.some(x=>!all.some(y=>y.id===x.id)))comboReplace(id,all,selected);
     }
   };
-  window.saveDeployments=function(){
+  window.saveDeployments=function(afterSave){
     const rows=deploymentRows().filter(r=>r.sourceLocationId||r.machineId);
     const previous=new Map((T.mis?.deployments||[]).map(r=>[r.deploymentId,r]));
     const changed=rows.map(r=>({row:r,old:previous.get(r.deploymentId)})).filter(x=>x.old&&x.row.sourceLocationId&&x.row.sourceLocationId!==x.old.sourceLocationId);
@@ -170,8 +171,67 @@
       if(reason.trim().length<5||reason.trim().length>250){toast('Enter a source correction reason (5–250 characters).',true);return}
       changed.forEach(x=>sourceCorrections.push({deploymentId:x.old.deploymentId,previousSourceLocationId:x.old.sourceLocationId,newSourceLocationId:x.row.sourceLocationId,reason:reason.trim()}));
     }
-    appRun(function(r){toast(r.message);if(r.warning)toast(r.warning,true);loadTiomMis()},function(e){toast(e.message,true)}).saveTiomSourceDeployments({date:v('tm_date'),shift:v('tm_shift'),rows,sourceCorrections});
+    appRun(function(r){toast(r.message);if(r.warning)toast(r.warning,true);refreshDeploymentGrid(r.rows);if(typeof afterSave==='function')afterSave(r)},function(e){toast(e.message,true)}).saveTiomSourceDeployments({date:v('tm_date'),shift:v('tm_shift'),rows,sourceCorrections});
   };
+
+  function refreshDeploymentGrid(rows){
+    if(!Array.isArray(rows))return;
+    T.mis.deployments=rows;
+    T.depRows=Math.max(1,rows.length);
+    renderDeploymentRows(rows);renderMachineHistory();deploymentChanged();
+  }
+  function renderMachineHistory(){
+    const rows=T.mis?.deployments||[], groups=new Map();
+    for(const r of rows){if(!groups.has(r.machineId))groups.set(r.machineId,[]);groups.get(r.machineId).push(r)}
+    const body=[...groups.entries()].map(([id,rs])=>'<tr><td><b>'+safe(rs[0].machineLabel||id)+'</b></td><td>'+rs.map(r=>safe(r.sourceLabel||r.sourceLocationId)+' ('+safe(r.fromTime||T.mis.shiftStart||'shift start')+'–'+safe(r.toTime||T.mis.shiftEnd||'shift end')+')').join(' → ')+'</td><td>'+safe(rs[0].hrsRun??'—')+'</td></tr>').join('');
+    html('tm_machine_history',body?'<details open><summary><b>Machine location history · '+groups.size+' machines</b></summary><div class="table-wrap"><table class="tiom-entry-table"><thead><tr><th>Machine</th><th>Location / effective time</th><th>Shift HMR</th></tr></thead><tbody>'+body+'</tbody></table></div></details>':'');
+  }
+  window.transferDeploymentRow=function(i){
+    const row=deploymentRows()[i];
+    if(!row?.machineId||!row.sourceLocationId){toast('Select machine and source first.',true);return}
+    // Save all pending setup edits explicitly before a move, so a refresh
+    // cannot discard another row. An actual move is never a source rewrite.
+    const saved=(T.mis?.deployments||[]).find(r=>r.deploymentId===row.deploymentId);
+    const normalize=x=>String(x??'');
+    const fields=['sourceLocationId','machineId','operatorId','activity','fromTime','toTime','openingHmr','closingHmr','meterNote','meterReset'];
+    const seen=new Set();
+    const dirty=deploymentRows().filter(r=>r.machineId||r.sourceLocationId).some(r=>{
+      const old=(T.mis?.deployments||[]).find(x=>x.deploymentId===r.deploymentId);
+      const repeated=seen.has(r.machineId);seen.add(r.machineId);
+      return !old||fields.some(k=>!(repeated&&['openingHmr','closingHmr','meterReset','meterNote'].includes(k))&&normalize(r[k])!==normalize(old[k]));
+    });
+    if(!saved||dirty){
+      if(!confirm('Save pending Machine Setup changes before transferring? For a real move keep the original Source until the transfer.'))return;
+      window.saveDeployments(result=>{
+        const match=(result.rows||[]).find(r=>r.deploymentId===row.deploymentId)||(result.rows||[]).find(r=>r.machineId===row.machineId&&r.sourceLocationId===row.sourceLocationId&&!r.toTime);
+        if(match)window.openMachineTransfer(match.deploymentId);else toast('Saved. Select the latest machine assignment to transfer.',true);
+      });
+    }else window.openMachineTransfer(saved.deploymentId);
+  };
+  function renderShiftEntries(){
+    const d=T.mis;if(!d)return;
+    const reports=(d.reports||[]).filter(r=>r.date===d.date&&r.shift===d.shift);
+    const body=reports.map((r,i)=>{
+      const vehicle=(d.vehicles||[]).find(x=>x.id===r.vehicleId)?.label||r.vehicleId;
+      const driver=(d.operators||[]).find(x=>x.id===r.operatorId)?.label||r.operatorId||'—';
+      const status=safe(r.status),search=safe([vehicle,driver,r.paperRef,r.status].join(' ').toLowerCase());
+      const action=r.status==='VOID'?'View':r.status==='SUBMITTED'?'Edit (Key)':'Edit';
+      return '<tr data-search="'+search+'"><td>'+safe(vehicle)+'</td><td>'+safe(driver)+'</td><td>'+safe(r.paperRef||'—')+'</td><td>'+n(r.tripCount||0)+'</td><td>'+n(r.totalQtyMt||0)+'</td><td>'+status+' · v'+safe(r.version||1)+'</td><td><button class="btn secondary tiny" type="button" onclick="openShiftEntry('+i+',false)">View</button> '+(r.status==='VOID'?'':'<button class="btn primary tiny" type="button" onclick="openShiftEntry('+i+',true)">'+action+'</button>')+'</td></tr>';
+    }).join('');
+    T.shiftEntries=reports;
+    html('tm_shift_entries','<div class="tiom-card-title"><b>SAVED SHIFT ENTRIES · '+reports.length+'</b><input id="tm_shift_search" placeholder="Search truck / driver / ref" oninput="filterShiftEntries()"></div><div class="table-wrap"><table class="tiom-entry-table"><thead><tr><th>Vehicle</th><th>Driver</th><th>Ref</th><th>Trips</th><th>MT</th><th>Status</th><th>Action</th></tr></thead><tbody id="tm_shift_entry_rows">'+(body||'<tr><td colspan="7">No entries saved for this shift.</td></tr>')+'</tbody></table></div>');
+  }
+  window.filterShiftEntries=function(){const term=v('tm_shift_search').trim().toLowerCase();q('tm_shift_entry_rows')?.querySelectorAll('tr[data-search]').forEach(r=>{r.hidden=!r.dataset.search.includes(term)})};
+  window.openShiftEntry=function(i,edit){
+    const r=T.shiftEntries?.[i];if(!r||T.savingMis)return;
+    if(T.misEditMode||(!['SUBMITTED','VOID'].includes(T.misReportStatus)&&(v('tm_vehicle')||collectTripRows().length))){
+      if(!confirm('Switch report? Unsaved changes in the current report will be discarded. Save first if needed.'))return;
+    }
+    try{localStorage.removeItem(misDraftKey())}catch(_){}
+    loadMisReport(r.reportId,!!edit);
+    q('tm_driver_panel')?.scrollIntoView({block:'nearest'});
+  };
+
   function deploymentMachineIds(sourceId){const ids=new Set();for(const r of (T.mis?.deployments||[]))if(r.sourceLocationId===sourceId&&r.machineId)ids.add(r.machineId);for(const r of deploymentRows())if(r.sourceLocationId===sourceId&&r.machineId)ids.add(r.machineId);return ids}
   function machinesForSource(sourceId,selected,loadingTime=''){
   const all=[...(T.mis?.machines||[])];
@@ -179,7 +239,7 @@
   const edited=deploymentRows().filter(r=>r.machineId&&r.sourceLocationId);
   const ids=new Set(edited.map(r=>r.deploymentId).filter(Boolean));
   const current=[...(T.mis?.deployments||[]).filter(r=>!ids.has(r.deploymentId)),...edited];
-  const startHour=({A:6,B:14,C:22})[v('tm_shift')]??6;
+  const startHour=Number((T.mis?.shiftStart||((v('tm_date')||'')<'2026-10-01'?({A:'05:00',B:'13:00',C:'21:00'}):({A:'06:00',B:'14:00',C:'22:00'}))[v('tm_shift')]||'06:00').split(':')[0]);
   const minute=t=>{if(!t)return null;const p=t.split(':').map(Number);if(p.length<2||p.some(x=>!Number.isFinite(x)))return null;let m=p[0]*60+p[1];if(m<startHour*60)m+=1440;return m};
   const at=minute(loadingTime);
   const during=r=>at===null||((!r.fromTime||minute(r.fromTime)<=at)&&(!r.toTime||at<minute(r.toTime)));
@@ -192,7 +252,7 @@
   // Transfer is intentionally loaded from the saved database, not the HMR
   // grid's hidden IDs (or a restored local driver draft). A machine entered
   // 06:00–14:00 is still eligible for an earlier audited changeover.
-  window.openMachineTransfer=function(){
+  window.openMachineTransfer=function(preselect=''){
     const panel=q('tm_transfer_panel'),date=v('tm_date'),shift=v('tm_shift');
     if(!panel)return;
     panel.hidden=false;
@@ -217,6 +277,7 @@
             ${T.transferRows.map(r=>`<option value="${safe(r.deploymentId)}">${safe((r.machineLabel||r.machineId)+' — '+(r.sourceLabel||r.sourceLocationId))}</option>`).join('')}
           </select>
         </label><span class="note">Finish the work at the current location and select where the machine moves. Full-shift end times are allowed.</span>`;
+      if(preselect&&T.transferRows.some(r=>r.deploymentId===preselect)){window.startMachineTransfer(preselect);return}
       panel.scrollIntoView({block:'nearest',behavior:'smooth'});
     },function(e){
       if(panel.hidden)return;
@@ -252,7 +313,7 @@
   const endTime=v('tm_transfer_end'),startTime=v('tm_transfer_start'),destinationLocationId=v('tm_transfer_destination');
   if(!deploymentId||!endTime||!startTime||!destinationLocationId){toast('Enter both times and choose the new location.',true);return}
   const btn=q('tm_transfer_confirm');if(btn)btn.disabled=true;
-  appRun(function(r){toast(r.message);draftSave();loadTiomMis()},function(e){toast(e.message,true);if(btn)btn.disabled=false}).transferTiomSourceDeployment({
+  appRun(function(r){toast(r.message);cancelMachineTransfer();refreshDeploymentGrid(r.rows)},function(e){toast(e.message,true);if(btn)btn.disabled=false}).transferTiomSourceDeployment({
     date:v('tm_date'),shift:v('tm_shift'),deploymentId,destinationLocationId,endTime,startTime,notes:v('tm_transfer_notes')
   });
 };
@@ -484,6 +545,7 @@
       if(!T.pendingMisReportId)T.pendingMisReportId=tiomNewMisReportId();
       payload.reportId=T.pendingMisReportId;
     }
+    if(payload.reportId&&T.currentMisReport?.reportId===payload.reportId)payload.expectedVersion=T.currentMisReport.version;
     if(wasCorrection){
       payload.editKey=T.misEditKey;payload.editReason=T.misEditReason;
     }
@@ -515,16 +577,16 @@
           if(wasCorrection)resetMisEditState();
           T.openReportAfterLoad=saved.reportId;loadTiomMis();
         },function(){
-          if(q('tm_draft_state'))q('tm_draft_state').textContent='Save not confirmed. Check Saved Reports before attempting another submission.';
-          toast('The save may have completed. Check Saved Reports by date, shift and vehicle. Your current entry has been preserved.',true);
+          if(q('tm_draft_state'))q('tm_draft_state').textContent='Save not confirmed. Check Saved Shift Entries before attempting another submission.';
+          toast('The save may have completed. Check Saved Shift Entries by vehicle. Your current entry has been preserved.',true);
         }).getTiomMisReport({reportId:payload.reportId});
       }else{
         toast(error.message,true);
       }
     })[method](payload);
   };
-  window.clearMisForm=function(){if(!confirm('Clear this driver shift form? Unsaved entries in this form will be removed.'))return;try{localStorage.removeItem(misDraftKey())}catch(_){}resetMisEditState();T.misReportId='';T.pendingMisReportId='';T.misReportStatus='';T.currentMisReport=null;T.depRows=Math.max(20,(T.mis?.deployments||[]).length);T.misRows=15;T.lastVehicleId='';setMisContextLocked(false);renderMisDesk()};
-  window.newMisReport=function(){resetMisEditState();T.misReportId='';T.pendingMisReportId='';T.misReportStatus='';T.currentMisReport=null;T.depRows=Math.max(20,(T.mis?.deployments||[]).length);T.misRows=15;T.lastVehicleId='';setMisContextLocked(false);renderMisDesk()};
+  window.clearMisForm=function(){if(!confirm('Clear this driver shift form? Unsaved entries in this form will be removed.'))return;try{localStorage.removeItem(misDraftKey())}catch(_){}resetMisEditState();T.misReportId='';T.pendingMisReportId='';T.misReportStatus='';T.currentMisReport=null;T.depRows=Math.max(1,(T.mis?.deployments||[]).length);T.misRows=15;T.lastVehicleId='';setMisContextLocked(false);renderMisDesk()};
+  window.newMisReport=function(){resetMisEditState();T.misReportId='';T.pendingMisReportId='';T.misReportStatus='';T.currentMisReport=null;T.depRows=Math.max(1,(T.mis?.deployments||[]).length);T.misRows=15;T.lastVehicleId='';setMisContextLocked(false);renderMisDesk()};
   window.loadMisReport=function(id,unlockAfter){
     resetMisEditState();
     appRun(function(r){T.misReportId=id;T.misReportStatus=r.status||'';T.currentMisReport=r;fillMisForm(r,false);const b=q('mis_status_badge');if(b)b.textContent=r.status+(r.version?' · v'+r.version:'');loadTiomWbSuggestions(false);if(unlockAfter&&r.status==='SUBMITTED')setTimeout(requestMisEdit,0)},function(e){toast(e.message,true)}).getTiomMisReport({reportId:id})
@@ -538,7 +600,7 @@
     var editButton=r.status==='SUBMITTED'?'<button class="btn primary tiny" onclick="requestMisEdit()">Edit (Key)</button>':'';
     var corrected=r.correctedBy?'<span>Last corrected by '+safe(r.correctedBy)+(r.correctedAt?' · '+safe(r.correctedAt):'')+'</span>':'';
     var el=document.createElement('div');el.id='mis_view_nav';el.className='panel tiom-sap-card tiom-report-switcher';
-    el.innerHTML='<div class="tiom-card-title"><div><b>VIEWING SAVED TRIPPER REPORT</b><span>'+safe(r.date)+' · Shift '+safe(r.shift)+' · version '+safe(r.version||1)+'</span>'+corrected+'</div><div class="report-buttons">'+editButton+'<button class="btn secondary tiny" onclick="backToSavedReports()">← Saved Reports</button><button class="btn primary tiny" onclick="newMisReport()">New Report</button></div></div><div class="tiom-driver-grid"><label>Select another Tripper / Report<select id="tm_report_switch" onchange="viewSiblingMisReport(this.value)">'+options+'</select></label><label>Current status<input readonly value="'+safe(r.status)+' · v'+safe(r.version||1)+'"></label></div>';
+    el.innerHTML='<div class="tiom-card-title"><div><b>VIEWING SAVED TRIPPER REPORT</b><span>'+safe(r.date)+' · Shift '+safe(r.shift)+' · version '+safe(r.version||1)+'</span>'+corrected+'</div><div class="report-buttons">'+editButton+'<button class="btn secondary tiny" onclick="document.getElementById(&quot;tm_shift_entries&quot;)?.scrollIntoView({block:&quot;nearest&quot;})">↓ Saved Shift Entries</button><button class="btn primary tiny" onclick="newMisReport()">New Report</button></div></div><div class="tiom-driver-grid"><label>Select another Tripper / Report<select id="tm_report_switch" onchange="viewSiblingMisReport(this.value)">'+options+'</select></label><label>Current status<input readonly value="'+safe(r.status)+' · v'+safe(r.version||1)+'"></label></div>';
     if(q('tm_driver_panel'))q('tm_driver_panel').before(el);
   }
   window.viewSiblingMisReport=function(id){if(id&&id!==T.misReportId)loadMisReport(id,false)};
