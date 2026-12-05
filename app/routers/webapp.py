@@ -4000,13 +4000,16 @@ def transfer_tiom_source_deployment(db,user,p):
     destination_id=str(p.get('destinationLocationId') or '').strip()
     if not deployment_id or not destination_id:
         raise HTTPException(422,'Choose an existing machine row and destination location.')
-    origin=db.get(TiomSourceDeployment,deployment_id)
+    origin=db.scalar(select(TiomSourceDeployment).where(TiomSourceDeployment.deployment_id==deployment_id).with_for_update())
     if not origin or not origin.active or origin.operating_date!=day or origin.shift!=sh:
         raise HTTPException(409,'Assignment has changed. Reload Machine Setup before transferring.')
     shift_start, shift_end = _tiom_transfer_shift_bounds(day, sh)
     if not _tiom_transferable_end(origin.to_at, shift_end):
         raise HTTPException(409,'This assignment ended before shift close. Transfer the latest open assignment instead.')
     destination=active_resource(db,Location,destination_id)
+    allowed={str(x['id']) for x in get_tiom_transfer_options(db,user,{'date':str(day),'shift':sh})['locations']}
+    if destination_id not in allowed:
+        raise HTTPException(422,'Choose a configured machine working location.')
     if destination.location_id==origin.source_location_id:
         raise HTTPException(422,'Choose a different destination location.')
     end_at=_tiom_shift_date_time(db,day,sh,p.get('endTime'))
@@ -4834,7 +4837,8 @@ def tiom_mis_desk(db,user,p):
     summary_range=_tiom_mis_productivity_summary(db,report_from,report_to,report_shift)
     correction_meta=_tiom_mis_correction_meta(db,[x.report_id for x in reports])
 
-    return {'date':str(day),'shift':sh,
+    shift_start,shift_end=_tiom_transfer_shift_bounds(day,sh)
+    return {'date':str(day),'shift':sh,'shiftStart':shift_start.strftime('%H:%M'),'shiftEnd':shift_end.strftime('%H:%M'),
         'reportFrom':str(report_from),'reportTo':str(report_to),'reportShift':report_shift,
         'vehicles':[{
             'id':e.machine_id,'label':_tiom_asset_label(e),
@@ -4997,7 +5001,7 @@ def get_tiom_mis_report(db,user,p):
 
 def save_tiom_mis_report(db,user,p,submit=False):
     require(user,'PRODUCTION'); p=p or {}; day,sh,_=_tiom_context(db,user,p); _ensure_tiom_trip_factors(db,user)
-    report_id=str(p.get('reportId') or '').strip(); report=db.get(TiomMisReport,report_id) if report_id else None
+    report_id=str(p.get('reportId') or '').strip(); report=db.scalar(select(TiomMisReport).where(TiomMisReport.report_id==report_id).with_for_update()) if report_id else None
     if report and report.status=='VOID':
         raise HTTPException(409,'VOID report is immutable.')
     is_correction=bool(report and report.status=='SUBMITTED')
@@ -5005,6 +5009,9 @@ def save_tiom_mis_report(db,user,p,submit=False):
     before_snapshot=None
     correction_wb_keys=set()
     old_version=(report.version or 1) if report else None
+    if report and p.get('expectedVersion') is not None:
+        if str(p['expectedVersion'])!=str(old_version):
+            raise HTTPException(409,'This report was changed by another user. Reopen the saved shift entry before editing.')
     old_vehicle_id=report.vehicle_id if report else None
     if is_correction:
         if not submit:
