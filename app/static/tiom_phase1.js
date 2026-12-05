@@ -191,12 +191,12 @@
   }
   function hasDirtyMachineSetup(){
     const normalize=x=>String(x??'');
-    const fields=['sourceLocationId','machineId','operatorId','activity','fromTime','toTime','openingHmr','closingHmr','meterNote','meterReset'];
+    const fields=['sourceLocationId','machineId','operatorId','activity','fromTime','toTime','openingHmr','closingHmr','meterReset'];
     const seen=new Set();
     return deploymentRows().filter(r=>r.machineId||r.sourceLocationId).some(r=>{
       const old=(T.mis?.deployments||[]).find(x=>x.deploymentId===r.deploymentId);
       const repeated=seen.has(r.machineId);seen.add(r.machineId);
-      return !old||fields.some(k=>!(repeated&&['openingHmr','closingHmr','meterReset','meterNote'].includes(k))&&normalize(r[k])!==normalize(old[k]));
+      return !old||fields.some(k=>!(repeated&&['openingHmr','closingHmr','meterReset'].includes(k))&&normalize(r[k])!==normalize(old[k]))||normalize(r.notes)!==normalize(repeated?old.notes:(old.meterNote||old.notes||''));
     });
   }
   window.transferDeploymentRow=function(i){
@@ -255,10 +255,10 @@
   // Transfer is intentionally loaded from the saved database, not the HMR
   // grid's hidden IDs (or a restored local driver draft). A machine entered
   // 06:00–14:00 is still eligible for an earlier audited changeover.
-  window.openMachineTransfer=function(preselect=''){
-    if(!preselect&&hasDirtyMachineSetup()){
+  window.openMachineTransfer=function(preselect='',setupSaved=false){
+    if(!preselect&&!setupSaved&&hasDirtyMachineSetup()){
       if(!confirm('Save pending Machine Setup changes before transferring?'))return;
-      window.saveDeployments(()=>window.openMachineTransfer());return;
+      window.saveDeployments(()=>window.openMachineTransfer('',true));return;
     }
     const panel=q('tm_transfer_panel'),date=v('tm_date'),shift=v('tm_shift');
     if(!panel)return;
