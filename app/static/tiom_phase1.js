@@ -245,7 +245,8 @@
   const during=r=>at===null||((!r.fromTime||minute(r.fromTime)<=at)&&(!r.toTime||at<minute(r.toTime)));
   const assignedHere=new Set(current.filter(r=>r.sourceLocationId===sourceId&&during(r)).map(r=>r.machineId).filter(Boolean));
   const assignedElsewhere=new Set(current.filter(r=>r.sourceLocationId&&r.sourceLocationId!==sourceId&&during(r)&&(at!==null||!r.toTime)).map(r=>r.machineId).filter(Boolean));
-  const available=all.filter(x=>!assignedElsewhere.has(x.id)||assignedHere.has(x.id)||x.id===selected);
+  const registered=new Set(current.map(r=>r.machineId));
+  const available=all.filter(x=>x.id===selected||assignedHere.has(x.id)||(!assignedElsewhere.has(x.id)&&!(at!==null&&registered.has(x.id))));
   available.sort((a,b)=>(assignedHere.has(b.id)?1:0)-(assignedHere.has(a.id)?1:0)||String(a.label||a.id).localeCompare(String(b.label||b.id)));
   return available;
 }
@@ -253,6 +254,7 @@
   // grid's hidden IDs (or a restored local driver draft). A machine entered
   // 06:00–14:00 is still eligible for an earlier audited changeover.
   window.openMachineTransfer=function(preselect=''){
+    if(!preselect&&deploymentRows().some(r=>(r.machineId||r.sourceLocationId)&&!r.deploymentId)){toast('Save new Machine Setup rows first or click the transfer arrow on that machine.',true);return}
     const panel=q('tm_transfer_panel'),date=v('tm_date'),shift=v('tm_shift');
     if(!panel)return;
     panel.hidden=false;
