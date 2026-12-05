@@ -4047,11 +4047,15 @@ def transfer_tiom_source_deployment(db,user,p):
         raise HTTPException(409,'There is a submitted trip after this finish time at the old location. Correct its assignment before transferring.')
     before={'deploymentId':origin.deployment_id,'source':origin.source_location_id,
             'from':str(origin.from_at),'to':str(origin.to_at)}
+    operator_id=str(p.get('operatorId') or '').strip() if 'operatorId' in p else origin.operator_id
+    if operator_id: active_resource(db,Person,operator_id)
+    activity=str(p.get('activity') or origin.activity or '').strip().upper()
+    active_resource(db,ActivityMaster,activity)
     origin.to_at=end_at
     new=TiomSourceDeployment(
         deployment_id=str(uuid4()),operating_date=day,shift=sh,
         source_location_id=destination.location_id,machine_id=origin.machine_id,
-        operator_id=origin.operator_id,activity=origin.activity,
+        operator_id=operator_id or None,activity=activity,
         from_at=start_at,to_at=None,active=True,
         notes=short(str(p.get('notes') or 'Transferred from '+origin.source_location_id)),
         entered_by=user.login_id,entered_at=now_local())
