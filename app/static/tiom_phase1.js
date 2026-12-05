@@ -141,7 +141,7 @@
   function deploymentRows(){const rows=[];for(let i=0;i<T.depRows;i++)rows.push({deploymentId:v('td_id_'+i),sourceLocationId:v('td_src_'+i),machineId:v('td_mac_'+i),operatorId:v('td_op_'+i),activity:v('td_act_'+i),fromTime:v('td_from_'+i),toTime:v('td_to_'+i),openingHmr:v('td_hopen_'+i),closingHmr:v('td_hclose_'+i),meterReset:q('td_reset_'+i)?.checked||false,meterNote:v('td_note_'+i),notes:v('td_note_'+i)});return rows}
   function deploymentHmrCalc(i){const a=parseFloat(v('td_hopen_'+i)),b=parseFloat(v('td_hclose_'+i)),reset=q('td_reset_'+i)?.checked;const el=q('td_hrun_'+i);if(el)el.textContent=Number.isFinite(a)&&Number.isFinite(b)&&b>=a&&!reset?n(b-a):(reset?'RESET':'—')}
   window.deploymentMachineChanged=function(i){const x=((T.mis?.deploymentMachines||T.mis?.machines)||[]).find(a=>a.id===v('td_mac_'+i));if(x&&x.previousHmr!=null&&!v('td_hopen_'+i)){q('td_hopen_'+i).value=x.previousHmr;deploymentHmrCalc(i)}deploymentChanged()};
-  function renderDeploymentRows(existing){const d=T.mis,rows=existing||d?.deployments||[];let h='';const acts=d?.activities||[],meterSeen=new Set();for(let i=0;i<T.depRows;i++){const r=rows[i]||{},repeat=!!r.machineId&&meterSeen.has(r.machineId);if(r.machineId)meterSeen.add(r.machineId);const act=r.activity||acts[0]?.id||'';const aopts='<option value="">Activity…</option>'+acts.map(x=>`<option value="${safe(x.id)}" ${x.id===act?'selected':''}>${safe(x.label||x.id)}</option>`).join('');h+=`<tr><td>${i+1}<input type="hidden" id="td_id_${i}" value="${safe(r.deploymentId||'')}"><input type="hidden" id="td_from_${i}" value="${safe(r.fromTime||'')}"><input type="hidden" id="td_to_${i}" value="${safe(r.toTime||'')}"><button type="button" class="btn secondary tiny" onclick="transferDeploymentRow(${i})" title="Transfer this machine">↪</button></td><td>${combo('td_src_'+i,d.deploymentLocations||d.sourceLocations||[],r.sourceLocationId,'deploymentChanged()','Source')}</td><td>${combo('td_mac_'+i,d.deploymentMachines||d.machines||[],r.machineId,`deploymentMachineChanged(${i})`,'Equipment / Machine')}</td><td>${combo('td_op_'+i,d.operators||[],r.operatorId||'','deploymentChanged()','Operator name / ID')}</td><td><select id="td_act_${i}" onchange="deploymentChanged()">${aopts}</select></td><td><input id="td_hopen_${i}" class="hmr-input" type="number" inputmode="decimal" step="0.01" value="${repeat?'':r.openingHmr??''}" ${repeat?'disabled title="Shift HMR is on the first machine row"':''} oninput="deploymentHmrCalc(${i})"></td><td><input id="td_hclose_${i}" class="hmr-input" type="number" inputmode="decimal" step="0.01" value="${repeat?'':r.closingHmr??''}" ${repeat?'disabled title="Shift HMR is on the first machine row"':''} oninput="deploymentHmrCalc(${i})"></td><td id="td_hrun_${i}" class="hmr-run">${r.hrsRun!=null?n(r.hrsRun):(r.meterReset?'RESET':'—')}</td><td class="hmr-reset"><input id="td_reset_${i}" type="checkbox" ${!repeat&&r.meterReset?'checked':''} ${repeat?'disabled':''} onchange="deploymentHmrCalc(${i})" title="Meter reset / rollover"></td><td><input id="td_note_${i}" value="${safe(r.meterNote||r.notes||'')}" placeholder="Remark / reset reason"></td></tr>`}html('tm_dep_rows',h);for(let i=0;i<T.depRows;i++)deploymentHmrCalc(i)}
+  function renderDeploymentRows(existing){const d=T.mis,rows=existing||d?.deployments||[];let h='';const acts=d?.activities||[],meterSeen=new Set();for(let i=0;i<T.depRows;i++){const r=rows[i]||{},repeat=!!r.machineId&&meterSeen.has(r.machineId);if(r.machineId)meterSeen.add(r.machineId);const act=r.activity||acts[0]?.id||'';const aopts='<option value="">Activity…</option>'+acts.map(x=>`<option value="${safe(x.id)}" ${x.id===act?'selected':''}>${safe(x.label||x.id)}</option>`).join('');h+=`<tr><td>${i+1}<input type="hidden" id="td_id_${i}" value="${safe(r.deploymentId||'')}"><input type="hidden" id="td_from_${i}" value="${safe(r.fromTime||'')}"><input type="hidden" id="td_to_${i}" value="${safe(r.toTime||'')}"><button type="button" class="btn secondary tiny" onclick="transferDeploymentRow(${i})" title="Transfer this machine">↪</button></td><td>${combo('td_src_'+i,d.deploymentLocations||d.sourceLocations||[],r.sourceLocationId,'deploymentChanged()','Source')}</td><td>${combo('td_mac_'+i,d.deploymentMachines||d.machines||[],r.machineId,`deploymentMachineChanged(${i})`,'Equipment / Machine')}</td><td>${combo('td_op_'+i,d.operators||[],r.operatorId||'','deploymentChanged()','Operator name / ID')}</td><td><select id="td_act_${i}" onchange="deploymentChanged()">${aopts}</select></td><td><input id="td_hopen_${i}" class="hmr-input" type="number" inputmode="decimal" step="0.01" value="${repeat?'':r.openingHmr??''}" ${repeat?'disabled title="Shift HMR is on the first machine row"':''} oninput="deploymentHmrCalc(${i})"></td><td><input id="td_hclose_${i}" class="hmr-input" type="number" inputmode="decimal" step="0.01" value="${repeat?'':r.closingHmr??''}" ${repeat?'disabled title="Shift HMR is on the first machine row"':''} oninput="deploymentHmrCalc(${i})"></td><td id="td_hrun_${i}" class="hmr-run">${r.hrsRun!=null?n(r.hrsRun):(r.meterReset?'RESET':'—')}</td><td class="hmr-reset"><input id="td_reset_${i}" type="checkbox" ${!repeat&&r.meterReset?'checked':''} ${repeat?'disabled':''} onchange="deploymentHmrCalc(${i})" title="Meter reset / rollover"></td><td><input id="td_note_${i}" value="${safe(repeat?(r.notes||''):(r.meterNote||r.notes||''))}" placeholder="Remark / reset reason"></td></tr>`}html('tm_dep_rows',h);for(let i=0;i<T.depRows;i++)deploymentHmrCalc(i)}
   window.addDeploymentRow=function(){const old=deploymentRows();T.depRows=Math.min(50,T.depRows+1);renderDeploymentRows(old);deploymentChanged()};
   window.deploymentChanged=function(){
     const rows=deploymentRows();
@@ -224,7 +224,7 @@
   window.filterShiftEntries=function(){const term=v('tm_shift_search').trim().toLowerCase();q('tm_shift_entry_rows')?.querySelectorAll('tr[data-search]').forEach(r=>{r.hidden=!r.dataset.search.includes(term)})};
   window.openShiftEntry=function(i,edit){
     const r=T.shiftEntries?.[i];if(!r||T.savingMis)return;
-    if(T.misEditMode||(!['SUBMITTED','VOID'].includes(T.misReportStatus)&&(v('tm_vehicle')||collectTripRows().length))){
+    if(T.misEditMode||(!['SUBMITTED','VOID'].includes(T.misReportStatus)&&(v('tm_vehicle')||collectTripRows().some(r=>r.materialId||r.sourceLocationId||r.destinationLocationId||r.machineId||r.wbMovementKey||r.loadingTime||r.unloadingTime)))){
       if(!confirm('Switch report? Unsaved changes in the current report will be discarded. Save first if needed.'))return;
     }
     try{localStorage.removeItem(misDraftKey())}catch(_){}
@@ -277,7 +277,7 @@
             ${T.transferRows.map(r=>`<option value="${safe(r.deploymentId)}">${safe((r.machineLabel||r.machineId)+' — '+(r.sourceLabel||r.sourceLocationId))}</option>`).join('')}
           </select>
         </label><span class="note">Finish the work at the current location and select where the machine moves. Full-shift end times are allowed.</span>`;
-      if(preselect&&T.transferRows.some(r=>r.deploymentId===preselect)){window.startMachineTransfer(preselect);return}
+      if(preselect){const chosen=T.transferRows.find(r=>r.deploymentId===preselect);if(chosen){window.startMachineTransfer(preselect);return}toast('This location assignment has ended. Choose the machine’s latest location.',true)}
       panel.scrollIntoView({block:'nearest',behavior:'smooth'});
     },function(e){
       if(panel.hidden)return;
@@ -301,10 +301,13 @@
         <label>Finish at current location<input type="time" id="tm_transfer_end" required></label>
         <label>Start at new location<input type="time" id="tm_transfer_start" required></label>
         <label>New source / location<select id="tm_transfer_destination">${opts(destinations)}</select></label>
-        <label>Remark (optional)<input id="tm_transfer_notes" maxlength="250" placeholder="Work completed, moving location"></label>
+        <label>Operator at new location<select id="tm_transfer_operator">${opts(T.mis?.operators||[],r.operatorId)}</select></label><label>Activity at new location<select id="tm_transfer_activity">${opts(T.mis?.activities||[],r.activity)}</select></label><label>Remark (optional)<input id="tm_transfer_notes" maxlength="250" placeholder="Work completed, moving location"></label>
       </div>
       <button type="button" id="tm_transfer_confirm" class="btn primary small" onclick="confirmMachineTransfer()">Confirm Transfer</button>
       <span class="note">Existing trips and HMR are preserved. The previous assignment ends at the verified transfer time.</span>`;
+    if(q('tm_transfer_operator'))q('tm_transfer_operator').value=r.operatorId||'';
+    if(q('tm_transfer_activity'))q('tm_transfer_activity').value=r.activity||'';
+    q('tm_transfer_end')?.addEventListener('change',()=>{if(!v('tm_transfer_start'))q('tm_transfer_start').value=v('tm_transfer_end')});
     panel.scrollIntoView({block:'nearest',behavior:'smooth'});
   };
   window.cancelMachineTransfer=function cancelMachineTransfer(){const el=q('tm_transfer_panel');if(el){el.hidden=true;el.innerHTML='';el.dataset.deploymentId=''}};
@@ -314,12 +317,18 @@
   if(!deploymentId||!endTime||!startTime||!destinationLocationId){toast('Enter both times and choose the new location.',true);return}
   const btn=q('tm_transfer_confirm');if(btn)btn.disabled=true;
   appRun(function(r){toast(r.message);cancelMachineTransfer();refreshDeploymentGrid(r.rows)},function(e){toast(e.message,true);if(btn)btn.disabled=false}).transferTiomSourceDeployment({
-    date:v('tm_date'),shift:v('tm_shift'),deploymentId,destinationLocationId,endTime,startTime,notes:v('tm_transfer_notes')
+    date:v('tm_date'),shift:v('tm_shift'),deploymentId,destinationLocationId,endTime,startTime,notes:v('tm_transfer_notes'),operatorId:v('tm_transfer_operator'),activity:v('tm_transfer_activity')
   });
 };
   window.tripLoadTimeChanged=function tripLoadTimeChanged(i){
   const id='tm_mac_'+i,selected=v(id);
-  comboReplace(id,machinesForSource(v('tm_src_'+i),selected,v('tm_lt_'+i)),selected);
+  const source=v('tm_src_'+i),loading=v('tm_lt_'+i),available=machinesForSource(source,selected,loading);
+  const sh=String(T.mis?.shiftStart||'06:00').slice(0,5), minute=t=>{const [h,m]=String(t).split(':').map(Number);const n=h*60+m;return String(t).slice(0,5)<sh?n+1440:n};
+  const at=minute(loading);
+  const assigned=new Set((T.mis?.deployments||[]).filter(r=>r.sourceLocationId===source&&(!r.fromTime||minute(r.fromTime)<=at)&&(!r.toTime||at<minute(r.toTime))).map(r=>r.machineId));
+  const candidates=available.filter(x=>assigned.has(x.id));
+  // Do not replace an explicit operator selection or guess among several machines.
+  comboReplace(id,available,selected||((loading&&candidates.length===1)?candidates[0].id:''));
   draftSave();
 };
 
