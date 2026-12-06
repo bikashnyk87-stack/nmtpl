@@ -12,7 +12,7 @@ from app.db import engine
 
 ROOT=Path(__file__).resolve().parents[1]
 TABLES=("tiom_despatch_trip","tiom_despatch_sender",
-        "tiom_despatch_permit_day","tiom_despatch_audit")
+        "tiom_despatch_permit_day","tiom_despatch_audit","tiom_despatch_material_band")
 
 
 def status():
