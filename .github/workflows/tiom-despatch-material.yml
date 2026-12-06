@@ -1,0 +1,31 @@
+name: TIOM Despatch material and PC mirror regression
+on:
+  pull_request:
+    paths:
+      - 'app/routers/tiom_despatch.py'
+      - 'app/services/tiom_despatch*'
+      - 'app/services/cloud_sync.py'
+      - 'app/static/tiom_despatch.js'
+      - 'scripts/*despatch*'
+      - 'scripts/pull_render_sync.py'
+      - 'tests/*despatch*'
+      - '.github/workflows/tiom-despatch-material.yml'
+  workflow_dispatch:
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install test dependencies
+        run: python -m pip install pytest httpx fastapi "uvicorn[standard]" "SQLAlchemy>=2" "psycopg[binary]>=3.2" python-dotenv pydantic openpyxl xlrd python-multipart google-api-python-client google-auth pillow
+      - name: Compile Python and JavaScript
+        run: |
+          python -m py_compile app/routers/tiom_despatch.py app/services/tiom_despatch_client_layout.py app/services/tiom_despatch_client_reports.py app/services/cloud_sync.py scripts/pull_render_sync.py scripts/pc_despatch_mirror_standalone.py
+          node --check app/static/tiom_despatch.js
+      - name: Verify new material, existing exports and PC mirror
+        run: |
+          python -m pytest -q tests/test_tiom_despatch_dynamic_material_master.py tests/test_despatch_client_templates_dynamic_parties.py tests/test_tiom_captive_nov_extra_grade.py tests/test_tiom_despatch_http_flow.py tests/test_despatch_permit_autofill.py tests/test_tiom_despatch_pc_sync_recovery.py tests/test_tiom_despatch_client_acceptance.py tests/test_despatch_uniform_format.py tests/test_tiom_mis_multi_permit.py
