@@ -317,6 +317,7 @@ DESPATCH_MIRROR_TABLES = (
     "tiom_despatch_trip",
     "tiom_despatch_permit_day",
     "tiom_despatch_audit",
+    "tiom_despatch_material_band",
 )
 DESPATCH_BACKFILL_PATH = ROOT / "data" / "render_despatch_backfill.json"
 
@@ -329,10 +330,10 @@ def _ensure_despatch_local_schema() -> list[str]:
     _assert_local_database()
     from app.db import Base
     from app.routers.tiom_despatch import (
-        DespatchSender, DespatchTrip, DespatchPermitDay, DespatchAudit,
+        DespatchSender, DespatchTrip, DespatchPermitDay, DespatchAudit, DespatchMaterialBand,
     )
     from app.services.cloud_sync import init_sync_source
-    models = (DespatchSender, DespatchTrip, DespatchPermitDay, DespatchAudit)
+    models = (DespatchSender, DespatchTrip, DespatchPermitDay, DespatchAudit, DespatchMaterialBand)
     with engine.connect() as conn:
         before = set(inspect(conn).get_table_names())
     missing = [model.__tablename__ for model in models

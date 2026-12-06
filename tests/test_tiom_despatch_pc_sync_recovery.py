@@ -26,9 +26,9 @@ def test_missing_despatch_schema_created_only_once(tmp_path, monkeypatch):
 def test_backfill_reconciles_late_tables_without_modifying_wb_cursor(tmp_path, monkeypatch):
     e = create_engine("sqlite:///" + str(tmp_path / "replica.db"))
     from app.db import Base
-    from app.routers.tiom_despatch import DespatchSender, DespatchTrip, DespatchPermitDay, DespatchAudit
+    from app.routers.tiom_despatch import DespatchSender, DespatchTrip, DespatchPermitDay, DespatchAudit, DespatchMaterialBand
     Base.metadata.create_all(e, tables=[x.__table__ for x in
-                             (DespatchSender, DespatchTrip, DespatchPermitDay, DespatchAudit)])
+                             (DespatchSender, DespatchTrip, DespatchPermitDay, DespatchAudit, DespatchMaterialBand)])
     monkeypatch.setattr(sync, "engine", e)
     monkeypatch.setattr(sync, "_assert_local_database", lambda: None)
     monkeypatch.setattr(sync, "DESPATCH_BACKFILL_PATH", tmp_path / "despatch_state.json")
@@ -39,7 +39,7 @@ def test_backfill_reconciles_late_tables_without_modifying_wb_cursor(tmp_path, m
     ], "tiom_despatch_trip": [
         {"epass_no": "T1", "report_date": "2026-10-26", "permit_no": "P1",
          "net_mt": 30, "tare_mt": 15, "gross_mt": 45, "status": "ACTIVE"}
-    ], "tiom_despatch_permit_day": [], "tiom_despatch_audit": []}
+    ], "tiom_despatch_permit_day": [], "tiom_despatch_audit": [], "tiom_despatch_material_band": []}
     seen = []
     def manifest(base, token):
         return {"tables": list(sync.DESPATCH_MIRROR_TABLES),

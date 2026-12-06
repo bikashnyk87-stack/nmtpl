@@ -22,7 +22,7 @@ from app.routers import tiom_despatch as despatch
 def _test_client(monkeypatch):
     engine=create_engine("sqlite://",connect_args={"check_same_thread":False},poolclass=StaticPool)
     Base.metadata.create_all(engine,tables=[
-        despatch.DespatchTrip.__table__, despatch.DespatchDocument.__table__,
+        despatch.DespatchMaterialBand.__table__, despatch.DespatchTrip.__table__, despatch.DespatchDocument.__table__,
         despatch.DespatchPermitDay.__table__, despatch.DespatchAudit.__table__,
     ])
     app=FastAPI()

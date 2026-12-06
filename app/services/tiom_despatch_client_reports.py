@@ -34,6 +34,7 @@ from app.services.tiom_despatch_client_layout import (
     DESTINATION_BUCKETS, TRANSPORTERS_26_OCT, normalized,
     classified_material, destination_bucket_index, is_captive,
     report_destination_buckets, report_destination_bucket_index,
+    approved_materials, report_material_columns,
 )
 
 HEADERS = [
@@ -196,7 +197,6 @@ def _finish_client_format(wb, report_type):
             for row in range(3,ws.max_row+1):
                 ws.row_dimensions[row].height=max(ws.row_dimensions[row].height,36)
         elif report_type in {"material","despatch","destination"}:
-            last = {"material":15}.get(report_type,last)
             end_header={"material":2,"despatch":3,"destination":5}[report_type]
             table(ws,2,ws.max_row,1,last,headers=range(2,end_header+1),totals=(ws.max_row,))
             title(ws,1,1,last)
@@ -211,22 +211,24 @@ def _finish_client_format(wb, report_type):
             # Three compact summary blocks, plus both full transporter matrices.
             table(ws,9,10,2,4,totals=(9,10))
             table(ws,4,9,6,10,headers=(4,5,6),totals=(9,))
-            table(ws,4,20,12,16,headers=(4,5,6),totals=(20,))
+            material_total=next(c.row for c in ws["L"] if c.value == "Total")
+            daily_header=material_total+3
+            table(ws,4,material_total,12,16,headers=(4,5,6),totals=(material_total,))
             for row in (4,5,6):
                 ws.row_dimensions[row].height=36
             label=next(c.row for c in ws["B"] if isinstance(c.value,str)
                        and c.value.startswith("CUMULATIVE DISPATCH FOR THE MONTH"))
             daily_total=label-2
-            ws.unmerge_cells("B23:H23")
-            ws.merge_cells(start_row=23,start_column=2,end_row=23,end_column=last)
-            table(ws,24,daily_total,2,last,headers=range(24,28),totals=(daily_total,),orange=True)
+            ws.unmerge_cells(f"B{daily_header}:H{daily_header}")
+            ws.merge_cells(start_row=daily_header,start_column=2,end_row=daily_header,end_column=last)
+            table(ws,daily_header+1,daily_total,2,last,headers=range(daily_header+1,daily_header+5),totals=(daily_total,),orange=True)
             table(ws,label+1,ws.max_row,2,last,headers=range(label+1,label+5),
                   totals=(ws.max_row,),orange=True)
-            title(ws,23,2,last)
+            title(ws,daily_header,2,last)
             title(ws,label,2,last)
             title(ws,2,2,last,False)
             ws["B1"].font=Font(name="Calibri",size=12,bold=True,color=WHITE)
-            for top in (24,label+1):
+            for top in (daily_header+1,label+1):
                 for offset,height in enumerate((72,48,48,36)):
                     ws.row_dimensions[top+offset].height=height
             ws.column_dimensions["B"].width=58
@@ -271,10 +273,9 @@ def _keymap(trips, buckets=None):
 def _material_counts(trips):
     mat=defaultdict(Decimal)
     miss=[]
-    available={normalized(x) for x in MATERIAL_COLUMNS}
     for t in trips:
         k=classified_material(t)
-        if k not in available:
+        if k not in {normalized(x) for x in approved_materials(t.report_date)}:
             miss.append(t)
         else:
             mat[(t.report_date,k)]+=Decimal(str(t.net_mt))
@@ -357,37 +358,39 @@ def _build_trip(wb,active,cancelled,from_date,to_date):
 
 def _build_material(wb,trips,as_of):
     ws=wb.create_sheet(as_of.strftime("%b-%y"))
-    _fmt(ws,15)
+    columns=report_material_columns(trips)
+    total_col=len(columns)+2
+    _fmt(ws,total_col)
     ws["A1"]="DISPATCH REPORT FOR THE MONTH OF "+as_of.strftime("%B-%Y").upper()
-    ws.merge_cells("A1:O1")
+    ws.merge_cells(start_row=1,start_column=1,end_row=1,end_column=total_col)
     ws["A1"].font=Font(bold=True,size=14,name="Calibri",color=WHITE)
     ws["A1"].fill=_HEADER_FILL
     ws["A1"].alignment=Alignment(vertical="center",horizontal="center")
     ws.row_dimensions[1].height=32
     _style(ws,2,1,"Date",header=True)
-    for i,material in enumerate(MATERIAL_COLUMNS,2):
+    for i,material in enumerate(columns,2):
         _style(ws,2,i,material,header=True)
-    _style(ws,2,15,"Total Dispatch",header=True)
+    _style(ws,2,total_col,"Total Dispatch",header=True)
     ws.row_dimensions[2].height=42
     counts,_=_material_counts(trips)
     days=monthrange(as_of.year,as_of.month)[1]
     ws.column_dimensions["A"].width=17
-    for j in range(2,16):
+    for j in range(2,total_col+1):
         ws.column_dimensions[col(j)].width=17
     for i in range(1,days+1):
         d=date(as_of.year,as_of.month,i)
         r=i+2
         _style(ws,r,1,datetime(d.year,d.month,d.day),fmt=DATE)
-        for j,name in enumerate(MATERIAL_COLUMNS,2):
+        for j,name in enumerate(columns,2):
             value=counts[(d,normalized(name))]
             _style(ws,r,j,float(value),fmt=NUM)
-        _style(ws,r,15,f"=SUM(B{r}:N{r})",fmt=NUM)
+        _style(ws,r,total_col,f"=SUM(B{r}:{col(total_col-1)}{r})",fmt=NUM)
     total_row=days+3
     _style(ws,total_row,1,"Total",total=True)
-    for j in range(2,16):
+    for j in range(2,total_col+1):
         letter=col(j)
         _style(ws,total_row,j,f"=SUM({letter}3:{letter}{total_row-1})",total=True,fmt=NUM)
-    ws.print_area=f"A1:O{total_row}"
+    ws.print_area=f"A1:{col(total_col)}{total_row}"
 
 
 def _material_type_head(name):
@@ -402,7 +405,7 @@ def _build_captive(wb,trips,as_of):
     columns; the original cumulative column moves only if needed.
     """
     from app.services.tiom_despatch_client_layout import reportable_category
-    allowed = {normalized(x): x for x in MATERIAL_COLUMNS + ["5-18mm(62-65)"]}
+    allowed = {normalized(x): x for x in report_material_columns(trips)}
     original_captive = {normalized(x) for x in CAPTIVE_MATERIALS}
     original_non_captive = {normalized(x) for x in NON_CAPTIVE_MATERIALS}
     extra_captive, extra_non_captive = {}, {}
@@ -604,6 +607,9 @@ def _build_transporter(wb,trips,from_date,to_date,matrix,buckets=None):
     # Pre-aggregate E-Passes once. Previously every day recalculated its
     # month-to-date totals and each of 13 material grades by rescanning all
     # E-Passes, yielding O(days * grades * trips) work.
+    columns = report_material_columns(trips)
+    material_total = 7 + len(columns)
+    daily_header = material_total + 3
     traders = _transporter_names(trips)
     days = list(_days(from_date, to_date))
     daily_totals = defaultdict(lambda: [0, Decimal("0")])
@@ -638,7 +644,7 @@ def _build_transporter(wb,trips,from_date,to_date,matrix,buckets=None):
                                (rolling_captive, daily_captive[d])):
             running[0] += daily[0]
             running[1] += daily[1]
-        for grade in MATERIAL_COLUMNS:
+        for grade in columns:
             key = normalized(grade)
             current = daily_material[(d, key)]
             running = rolling_material[key]
@@ -712,7 +718,7 @@ def _build_transporter(wb,trips,from_date,to_date,matrix,buckets=None):
         _style(ws,10,2,"CUMULATIVE FTM            :",total=True)
         _style(ws,10,3,mtd_total[0],total=True,fmt=INT)
         _style(ws,10,4,float(round(mtd_total[1],3)),total=True,fmt=NUM)
-        for i,name in enumerate(MATERIAL_COLUMNS):
+        for i,name in enumerate(columns):
             r=i+7
             _style(ws,r,12,name,header=(r==7))
             key = normalized(name)
@@ -721,58 +727,58 @@ def _build_transporter(wb,trips,from_date,to_date,matrix,buckets=None):
             for c,v,fmt in [(13,now[0],INT),(14,float(round(now[1],3)),NUM),
                             (15,cum[0],INT),(16,float(round(cum[1],3)),NUM)]:
                 _style(ws,r,c,v,fmt=fmt)
-        _style(ws,20,12,"Total",total=True)
+        _style(ws,material_total,12,"Total",total=True)
         for c,v,fmt in [(13,today_total[0],INT),(14,float(round(today_total[1],3)),NUM),
                         (15,mtd_total[0],INT),(16,float(round(mtd_total[1],3)),NUM)]:
-            _style(ws,20,c,v,total=True,fmt=fmt)
-        ws.merge_cells("B23:H23")
-        ws.merge_cells("B24:B27")
-        ws.row_dimensions[23].height=29
-        ws.row_dimensions[24].height=55
-        ws.row_dimensions[25].height=39
-        ws.row_dimensions[26].height=44
-        ws.row_dimensions[27].height=29
-        _style(ws,23,2,"DISPATCH FOR THE DAY",header=True)
-        _style(ws,24,2,"TRANSPORTER NAME",header=True)
+            _style(ws,material_total,c,v,total=True,fmt=fmt)
+        ws.merge_cells(f"B{daily_header}:H{daily_header}")
+        ws.merge_cells(f"B{daily_header+1}:B{daily_header+4}")
+        ws.row_dimensions[daily_header].height=29
+        ws.row_dimensions[daily_header+1].height=55
+        ws.row_dimensions[daily_header+2].height=39
+        ws.row_dimensions[daily_header+3].height=44
+        ws.row_dimensions[daily_header+4].height=29
+        _style(ws,daily_header,2,"DISPATCH FOR THE DAY",header=True)
+        _style(ws,daily_header+1,2,"TRANSPORTER NAME",header=True)
         prev_buyer=None;prev_dest=None;bstart=3;dstart=3
         for idx,(buyer,dest,grade) in enumerate(buckets):
             c=3+2*idx
             if buyer != prev_buyer:
                 if prev_buyer is not None and c-1>bstart:
-                    ws.merge_cells(start_row=24,start_column=bstart,end_row=24,end_column=c-1)
+                    ws.merge_cells(start_row=daily_header+1,start_column=bstart,end_row=daily_header+1,end_column=c-1)
                 bstart=c
-                _style(ws,24,c,buyer,header=True)
+                _style(ws,daily_header+1,c,buyer,header=True)
                 if prev_dest is not None and c-1>dstart:
-                    ws.merge_cells(start_row=25,start_column=dstart,end_row=25,end_column=c-1)
+                    ws.merge_cells(start_row=daily_header+2,start_column=dstart,end_row=daily_header+2,end_column=c-1)
                 prev_buyer=buyer;prev_dest=None
             if dest != prev_dest:
                 if prev_dest is not None and c-1>dstart:
-                    ws.merge_cells(start_row=25,start_column=dstart,end_row=25,end_column=c-1)
+                    ws.merge_cells(start_row=daily_header+2,start_column=dstart,end_row=daily_header+2,end_column=c-1)
                 dstart=c
-                _style(ws,25,c,dest,header=True)
+                _style(ws,daily_header+2,c,dest,header=True)
                 prev_dest=dest
-            ws.merge_cells(start_row=26,start_column=c,end_row=26,end_column=c+1)
-            _style(ws,26,c,_transporter_grade(idx,grade),header=True)
-            _style(ws,27,c,"Trips",header=True)
-            _style(ws,27,c+1,"Quantity",header=True)
+            ws.merge_cells(start_row=daily_header+3,start_column=c,end_row=daily_header+3,end_column=c+1)
+            _style(ws,daily_header+3,c,_transporter_grade(idx,grade),header=True)
+            _style(ws,daily_header+4,c,"Trips",header=True)
+            _style(ws,daily_header+4,c+1,"Quantity",header=True)
             ws.column_dimensions[col(c)].width=11
             ws.column_dimensions[col(c+1)].width=16
         endc=3+2*len(buckets)
-        if endc-1>bstart:ws.merge_cells(start_row=24,start_column=bstart,end_row=24,end_column=endc-1)
-        if endc-1>dstart:ws.merge_cells(start_row=25,start_column=dstart,end_row=25,end_column=endc-1)
+        if endc-1>bstart:ws.merge_cells(start_row=daily_header+1,start_column=bstart,end_row=daily_header+1,end_column=endc-1)
+        if endc-1>dstart:ws.merge_cells(start_row=daily_header+2,start_column=dstart,end_row=daily_header+2,end_column=endc-1)
         total_trips_col=3+2*len(buckets)
         total_mt_col=total_trips_col+1
         for c in (total_trips_col,total_mt_col):
-            ws.merge_cells(start_row=24,start_column=c,end_row=27,end_column=c)
-        _style(ws,24,total_trips_col,"Total Trips",header=True)
-        _style(ws,24,total_mt_col,"Total Quantity",header=True)
+            ws.merge_cells(start_row=daily_header+1,start_column=c,end_row=daily_header+4,end_column=c)
+        _style(ws,daily_header+1,total_trips_col,"Total Trips",header=True)
+        _style(ws,daily_header+1,total_mt_col,"Total Quantity",header=True)
         ws.column_dimensions["B"].width=55
         ws.column_dimensions["C"].width=17
         ws.column_dimensions["D"].width=16
         for c in range(5,17):ws.column_dimensions[col(c)].width=18
-        row_total=28+len(traders)
+        row_total=daily_header+5+len(traders)
         for pos,(transport_key, display_name) in enumerate(traders):
-            r=28+pos
+            r=daily_header+5+pos
             _style(ws,r,2,display_name)
             for idx in range(len(buckets)):
                 c=3+2*idx
@@ -784,15 +790,15 @@ def _build_transporter(wb,trips,from_date,to_date,matrix,buckets=None):
         _style(ws,row_total,2,"Grand Total",total=True)
         for c in range(3,total_mt_col+1):
             letter=col(c)
-            _style(ws,row_total,c,f"=SUM({letter}28:{letter}{row_total-1})",total=True,
+            _style(ws,row_total,c,f"=SUM({letter}{daily_header+5}:{letter}{row_total-1})",total=True,
                    fmt=INT if c%2 else NUM)
         _append_transporter_cumulative(
             ws, day, traders, day_to_transporter[day],
-            start_row=row_total+2, buckets=buckets,
+            start_row=row_total+2, buckets=buckets, daily_header=daily_header,
         )
 
 
-def _append_transporter_cumulative(ws, as_of, transporters, cumulative, start_row, buckets=None):
+def _append_transporter_cumulative(ws, as_of, transporters, cumulative, start_row, buckets=None, daily_header=23):
     buckets = buckets if buckets is not None else DESTINATION_BUCKETS
     """Same-sheet cumulative table immediately below daily transporter total."""
     blue_line = Side(style="thin", color="253542")
@@ -878,7 +884,7 @@ def _append_transporter_cumulative(ws, as_of, transporters, cumulative, start_ro
                total=True,fmt=INT if c%2 else NUM)
     # Match the supplied peach/orange transporter layout; retain all figures
     # and workbook calculations, with thin visible borders.
-    for row in list(range(23,28))+list(range(buyer_row,trip_row+1)):
+    for row in list(range(daily_header,daily_header+5))+list(range(buyer_row,trip_row+1)):
         for col_idx in range(2,total_mt_col+1):
             cell=ws.cell(row,col_idx)
             if cell.__class__.__name__ == "MergedCell":
@@ -888,7 +894,7 @@ def _append_transporter_cumulative(ws, as_of, transporters, cumulative, start_ro
                                top=blue_line,bottom=blue_line)
             if cell.value is not None:
                 cell.font=Font(name="Calibri",size=9,bold=True,color=DARK)
-    for row in (28+len(transporters),grand):
+    for row in (daily_header+5+len(transporters),grand):
         for col_idx in range(2,total_mt_col+1):
             cell=ws.cell(row,col_idx)
             cell.fill=peach

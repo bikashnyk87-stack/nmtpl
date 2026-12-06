@@ -44,7 +44,7 @@ SYNC_TABLES = (
     "maintenance_equipment_document",
     # External despatch facts; image BLOBs stay on the canonical server.
     "tiom_despatch_trip", "tiom_despatch_sender",
-    "tiom_despatch_permit_day", "tiom_despatch_audit",
+    "tiom_despatch_permit_day", "tiom_despatch_audit", "tiom_despatch_material_band",
 )
 
 _NAME_RE = re.compile(r"^[a-z_][a-z0-9_]*$")
@@ -271,7 +271,7 @@ def snapshot_manifest(db: Session) -> dict:
     # existing PC cursor. Counts are for verification, not a destructive diff.
     despatch_names = (
         "tiom_despatch_sender", "tiom_despatch_trip",
-        "tiom_despatch_permit_day", "tiom_despatch_audit",
+        "tiom_despatch_permit_day", "tiom_despatch_audit", "tiom_despatch_material_band",
     )
     despatch_counts = {
         name: int(db.execute(text(f'SELECT COUNT(*) FROM "{name}"')).scalar() or 0)
