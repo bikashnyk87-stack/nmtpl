@@ -201,6 +201,10 @@ def _material_band_in_use(db, old):
     aliases = {family, code, normalized(old.name.removesuffix("mm")),
                normalized(old.name.replace("-", "x")),
                normalized(old.name.replace("-", "x").removesuffix("mm"))}
+    if family == "sfines":
+        aliases.update({"screenedfines", "screenedfine"})
+    elif family == "cfines":
+        aliases.add("crushedfines")
     # Never change a master when existing source or saved permit rows could
     # resolve through it. Permit corrections remain in MIS Permit Entry.
     for value in db.scalars(select(DespatchPermitDay.material).where(
