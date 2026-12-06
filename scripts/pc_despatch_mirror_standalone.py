@@ -47,7 +47,7 @@ STATUS = ADDON / "mirror_status.json"
 LOCK = ADDON / "mirror.lock"
 TABLE_NAMES = (
     "tiom_despatch_sender", "tiom_despatch_trip",
-    "tiom_despatch_permit_day", "tiom_despatch_audit",
+    "tiom_despatch_permit_day", "tiom_despatch_audit", "tiom_despatch_material_band",
 )
 REMOTE = "https://nmtpl-tiom-test.onrender.com"
 ADDON.mkdir(parents=True, exist_ok=True)
@@ -103,6 +103,12 @@ def schema():
           Column("reason", Text),
           Column("before_json", Text),
           Column("after_json", Text))
+    Table("tiom_despatch_material_band", m,
+          Column("code", String(160), primary_key=True),
+          Column("name", String(100), nullable=False),
+          Column("fe_low", Integer, nullable=False),
+          Column("fe_high", Integer, nullable=False),
+          Column("effective_from", Date, nullable=False))
     return m
 
 
@@ -327,7 +333,22 @@ def sync(token, *, max_pages=500):
         first_manifest = manifest(token)
         watermark, initial_counts = snapshot_all(token, first_manifest)
         # Only the separate Despatch state is written; no WB cursor touched.
-        state = {"baseline_complete": True, "cursor": watermark}
+        state = {"baseline_complete": True, "cursor": watermark, "material_master_baseline": True}
+        atomic_write(STATE, state)
+    if not state.get("material_master_baseline"):
+        # Backfill only the new master for existing installations; never reset the cursor.
+        name = "tiom_despatch_material_band"
+        offset = 0
+        while True:
+            data = source_snapshot(name, offset, token)
+            save_rows(name, data.get("rows") or [])
+            if not data.get("hasMore"):
+                break
+            next_offset = data.get("nextOffset")
+            if next_offset is None or int(next_offset) <= offset:
+                raise RuntimeError("Material master snapshot pagination stopped")
+            offset = int(next_offset)
+        state["material_master_baseline"] = True
         atomic_write(STATE, state)
     cursor = int(state.get("cursor", 0))
     pulled = 0
