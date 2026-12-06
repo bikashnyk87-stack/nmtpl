@@ -3,7 +3,7 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const assert = require('node:assert/strict');
 const src = fs.readFileSync('app/static/tiom_phase1.js','utf8');
-const start = src.indexOf('  window.openMachineTransfer=function(){');
+const start = src.indexOf('  window.openMachineTransfer=function(');
 const stop = src.indexOf('  window.cancelMachineTransfer=function',start);
 assert(start>=0 && stop>start);
 const handlers=src.slice(start,stop);
@@ -15,6 +15,7 @@ function runWith(result){
   const msgs=[], calls=[];
   const ctx={
     window:{},T,
+    hasDirtyMachineSetup:()=>false,
     q:id=>id==='tm_transfer_panel'?panel:null,
     v:id=>values[id]||'',
     safe:value=>String(value??'').replaceAll('&','&amp;').replaceAll('<','&lt;'),

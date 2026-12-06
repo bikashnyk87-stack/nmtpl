@@ -239,3 +239,7 @@
 .drill-meter-edit label{display:grid;grid-template-columns:32px minmax(0,1fr);align-items:center;gap:2px;font-size:10px;color:#52697c;text-align:left}
 .drill-entry-table .drill-meter-edit input{height:25px;padding:2px 3px}
 .drill-entry-table .drill-meter-edit .drill-hmr-warning{color:#a84b00;background:#fff1d6;border-radius:3px}
+
+/* TIOM same-screen transfer and saved entry register */
+#tm_machine_history{margin:6px 0 8px}#tm_machine_history summary{cursor:pointer;padding:5px 0;color:#164e63}#tm_machine_history td:nth-child(2){white-space:normal;line-height:1.6}
+#tm_shift_entries .table-wrap{max-height:320px;overflow:auto}#tm_shift_entries th{position:sticky;top:0;z-index:2}#tm_shift_entries #tm_shift_search{width:min(300px,100%);min-height:30px}#tm_shift_entries td:last-child{white-space:nowrap}#tm_dep_panel .tiom-deploy-table td:first-child button{display:block;margin:3px auto 0;padding:2px 5px;min-width:0;font-size:12px}
