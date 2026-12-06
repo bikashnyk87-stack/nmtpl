@@ -140,7 +140,8 @@ def configured_band(material, percent, day):
     for name, low, high, _ in configured_materials(day):
         family = normalized(name)
         code = f"{name}({low}-{high})"
-        aliases = {family, normalized(name.replace("-", "x").replace("mm", "")),
+        aliases = {family, normalized(name.removesuffix("mm")),
+                   normalized(name.replace("-", "x").removesuffix("mm")),
                    normalized(name.replace("-", "x"))}
         if (key in aliases or key == normalized(code)) and Decimal(low) <= percent < Decimal(high):
             return code
