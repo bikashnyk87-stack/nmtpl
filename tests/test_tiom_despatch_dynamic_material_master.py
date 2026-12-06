@@ -70,3 +70,43 @@ def test_material_master_persisted_and_permit_options_date_effective():
         mod.get_user, mod.require, mod.csrf = old
         api.close()
         engine.dispose()
+
+
+def test_mis_user_can_add_and_edit_material_master(monkeypatch):
+    from types import SimpleNamespace
+    from sqlalchemy.orm import Session
+    api, engine, old = client()
+    try:
+        monkeypatch.setattr(mod, "require_site", lambda *args: None)
+        monkeypatch.setattr(mod, "has_permission", lambda *args: False)
+        mod.get_user = lambda db, request: SimpleNamespace(
+            login_id="MIS_USER", admin=False, modules="PRODUCTION")
+        base = "/api/tiom/despatch/material-master"
+        assert api.get(base).json()["canEdit"] is True
+        data = {"name": "10-40", "fe_low": 60, "fe_high": 62,
+                "effective_from": "2026-12-05"}
+        assert api.post(base, json=data).status_code == 200
+        item = api.get(base).json()["items"][0]
+        data.update(fe_high=63, edit_key=item["key"])
+        assert api.post(base, json=data).status_code == 200
+        items = api.get(base).json()["items"]
+        assert len(items) == 1
+        assert items[0]["code"] == "10-40mm(60-63)"
+        with Session(engine) as db:
+            db.add(mod.DespatchTrip(epass_no="LOCK/1", permit_no="LOCK",
+                   report_date=DAY, material_grade="10-40mm(60-63)", status="ACTIVE"))
+            db.commit()
+        data.update(fe_high=64, edit_key=items[0]["key"])
+        assert api.post(base, json=data).status_code == 409
+        assert api.get(base).json()["items"][0]["code"] == "10-40mm(60-63)"
+        # Site viewers without entry/edit permissions remain read-only.
+        mod.get_user = lambda db, request: SimpleNamespace(
+            login_id="VIEWER", admin=False, modules="")
+        monkeypatch.setattr(mod, "has_permission",
+                            lambda db, user, site, module, action: action == "VIEW")
+        assert api.get(base).json()["canEdit"] is False
+        assert api.post(base, json=data).status_code == 403
+    finally:
+        mod.get_user, mod.require, mod.csrf = old
+        api.close()
+        engine.dispose()
