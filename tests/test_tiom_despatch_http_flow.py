@@ -22,7 +22,7 @@ def client():
     Base.metadata.create_all(engine, tables=[
         mod.DespatchAudit.__table__, mod.DespatchDocument.__table__,
         mod.DespatchPermitDay.__table__, mod.DespatchSender.__table__,
-        mod.DespatchTrip.__table__, DespatchEmailProcessed.__table__, DespatchMailPoll.__table__,
+        mod.DespatchMaterialBand.__table__, mod.DespatchTrip.__table__, DespatchEmailProcessed.__table__, DespatchMailPoll.__table__,
         DespatchMailAttachment.__table__,
     ])
     app = FastAPI()
