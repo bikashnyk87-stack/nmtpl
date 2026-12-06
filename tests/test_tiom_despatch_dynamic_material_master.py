@@ -36,7 +36,7 @@ def test_new_band_effective_date_and_exports():
             assert totals["quantityMt"] == 60.25
             wb = load_workbook(buf)
             try:
-                assert any(CODE in str(cell.value).replace("\\n", "")
+                assert any(CODE in str(cell.value).replace("\n", "")
                            for ws in wb.worksheets for row in ws.iter_rows() for cell in row)
                 if kind == "material":
                     ws = wb.active
