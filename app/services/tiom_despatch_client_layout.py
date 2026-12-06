@@ -117,6 +117,49 @@ def normalized(value):
     return re.sub(r"[^a-z0-9]+", "", (value or "").lower().replace("&amp;", "&"))
 
 
+# Immutable per-request snapshot; no process-wide mutable master or historical
+# changes. The router loads persisted rows for each request.
+from contextvars import ContextVar
+from decimal import Decimal
+
+material_master_snapshot = ContextVar("despatch_material_master", default=())
+
+
+def configured_materials(day):
+    return tuple((name, low, high, effective) for name, low, high, effective
+                 in material_master_snapshot.get() if day is None or effective <= day)
+
+
+def approved_materials(day):
+    return MATERIAL_COLUMNS + [f"{name}({low}-{high})"
+        for name, low, high, effective in configured_materials(day)]
+
+
+def configured_band(material, percent, day):
+    key = normalized(material)
+    for name, low, high, _ in configured_materials(day):
+        family = normalized(name)
+        code = f"{name}({low}-{high})"
+        aliases = {family, normalized(name.replace("-", "x").replace("mm", "")),
+                   normalized(name.replace("-", "x"))}
+        if (key in aliases or key == normalized(code)) and Decimal(low) <= percent < Decimal(high):
+            return code
+    return None
+
+
+def report_material_columns(trips):
+    # Only extend client templates where a verified material actually occurs.
+    # Preserve the original historical header order and report widths.
+    extras = {}
+    original = {normalized(x) for x in MATERIAL_COLUMNS}
+    for trip in trips:
+        for code in approved_materials(trip.report_date):
+            key = normalized(code)
+            if key not in original and key == classified_material(trip):
+                extras[key] = code
+    return MATERIAL_COLUMNS + sorted(extras.values(), key=str.casefold)
+
+
 def material_normalized(s, as_of=None):
     s = normalized(s)
     # October source E-Passes still called this 5-40mm while client report
@@ -168,7 +211,7 @@ def reportable_category(trip):
     return (all(normalized(x) and normalized(x) not in
                 {"unknown", "na", "unverified", "tbd"}
                 and not normalized(x).startswith("unverified") for x in labels)
-            and classified_material(trip) in ({normalized(x) for x in MATERIAL_COLUMNS} | {normalized("5-18mm(62-65)")}))
+            and classified_material(trip) in {normalized(x) for x in approved_materials(trip.report_date)})
 
 
 def report_destination_buckets(trips, report_type=None):
