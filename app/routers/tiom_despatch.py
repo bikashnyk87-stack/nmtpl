@@ -25,7 +25,22 @@ from app.auth import csrf, get_user, require
 from app.site_auth import has_permission, require_site
 from app.db import Base, get_db
 
-router = APIRouter(prefix="/api/tiom/despatch", tags=["TIOM Despatch"])
+async def _material_scope(db: Session = Depends(get_db)):
+    from starlette.concurrency import run_in_threadpool
+    from app.services.tiom_despatch_client_layout import material_master_snapshot
+    def read():
+        return tuple((x.name, x.fe_low, x.fe_high, x.effective_from)
+                     for x in db.scalars(select(DespatchMaterialBand)
+                                         .order_by(DespatchMaterialBand.code)))
+    token = material_master_snapshot.set(await run_in_threadpool(read))
+    try:
+        yield
+    finally:
+        material_master_snapshot.reset(token)
+
+
+router = APIRouter(prefix="/api/tiom/despatch", tags=["TIOM Despatch"],
+                   dependencies=[Depends(_material_scope)])
 
 DEFAULT_SENDERS = (
     ("sanjaymahakud50@gmail.com", "Sanjay Mahakud"),
@@ -38,6 +53,15 @@ DEFAULT_SENDERS = (
     ("rajugupta97093@gmail.com", "Bansilal Gupta"),
     ("sumantakumarmahanta@gmail.com", "Sumanta Kumar Mahanta"),
 )
+
+
+class DespatchMaterialBand(Base):
+    __tablename__ = "tiom_despatch_material_band"
+    code: Mapped[str] = mapped_column(String(160), primary_key=True)
+    name: Mapped[str] = mapped_column(String(100), nullable=False)
+    fe_low: Mapped[int] = mapped_column(Integer, nullable=False)
+    fe_high: Mapped[int] = mapped_column(Integer, nullable=False)
+    effective_from: Mapped[date] = mapped_column(Date, nullable=False)
 
 
 class DespatchSender(Base):
@@ -136,6 +160,67 @@ def _user(request, db, edit=False, permission=None):
                     403, f"{labels.get(permission, permission)} permission is required. Ask management to enable it in Users or Site Masters."
                 )
     return user
+
+
+class MaterialBandInput(BaseModel):
+    name: str
+    fe_low: int
+    fe_high: int
+    effective_from: date
+
+
+@router.get("/material-master")
+def material_master(request: Request, db: Session = Depends(get_db)):
+    user = _user(request, db)
+    from app.services.tiom_despatch_client_layout import MATERIAL_COLUMNS
+    return {"legacy": MATERIAL_COLUMNS, "canEdit": bool(user.admin),
+            "items": [{"name": x.name, "code": f"{x.name}({x.fe_low}-{x.fe_high})", "fe_low": x.fe_low,
+                       "fe_high": x.fe_high, "effective_from": x.effective_from.isoformat()}
+                      for x in db.scalars(select(DespatchMaterialBand)
+                                          .order_by(DespatchMaterialBand.code))]}
+
+
+@router.post("/material-master")
+def add_material_band(p: MaterialBandInput, request: Request,
+                      db: Session = Depends(get_db)):
+    csrf(request)
+    user = _user(request, db, edit=True)
+    from app.services.tiom_despatch_client_layout import MATERIAL_COLUMNS, normalized
+    from sqlalchemy.exc import IntegrityError
+    name = " ".join(p.name.strip().split())
+    # Material names are text, not grade codes or spreadsheet formulas.
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 ._-]{0,79}", name):
+        raise HTTPException(422, "Enter a material family without the Fe grade band")
+    # Standardize a size family (10-40, 10x40, 10-40mm) to a single code.
+    size = re.fullmatch(r"(\d+)\s*[-xX]\s*(\d+)\s*(?:mm)?", name, re.I)
+    if size:
+        if int(size[1]) >= int(size[2]):
+            raise HTTPException(422, "Invalid material size range")
+        name = f"{int(size[1])}-{int(size[2])}mm"
+    if not 0 < p.fe_low < p.fe_high < 100:
+        raise HTTPException(422, "Enter a valid non-overlapping Fe grade band")
+    if p.effective_from < date(2026, 12, 1):
+        raise HTTPException(422, "New grades cannot change historical October/November reporting")
+    key = normalized(name)
+    # Existing family rules remain untouched; new families get their own bands.
+    if key in {normalized(x.split("(")[0]) for x in MATERIAL_COLUMNS} | {"screenedfines", "crushedfines", "518", "5x18", "540mm", "1840mm"}:
+        raise HTTPException(422, "Existing material family is protected")
+    for old in db.scalars(select(DespatchMaterialBand)):
+        if normalized(old.name) == key and p.fe_low < old.fe_high and old.fe_low < p.fe_high:
+            raise HTTPException(409, "This material already has an overlapping Fe grade band")
+    code = f"{name}({p.fe_low}-{p.fe_high})"
+    # Primary key is normalized to prevent equivalent duplicate inserts.
+    db.add(DespatchMaterialBand(code=normalized(code), name=name, fe_low=p.fe_low,
+                                fe_high=p.fe_high, effective_from=p.effective_from))
+    db.add(DespatchAudit(actor=user.login_id, action="ADD_MATERIAL_BAND",
+                        entity_key=code, reason="Management-configured verified AMNS grade",
+                        after_json=json.dumps({"code": code, "effective_from": p.effective_from.isoformat()})))
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, "Material grade already exists")
+    return {"ok": True, "code": code}
 
 
 def _seed_senders(db):
@@ -692,9 +777,9 @@ def _amns_buyer(value: str) -> str:
 def _amns_material(material: str, grade: str, report_date: date) -> str:
     """Convert AMNS source labels + percentage to an existing verified grade band."""
     from app.services.tiom_despatch_client_layout import (
-        MATERIAL_COLUMNS, normalized, material_normalized,
+        approved_materials, configured_band, normalized, material_normalized,
     )
-    approved_grades = MATERIAL_COLUMNS + ["5-18mm(62-65)"]
+    approved_grades = approved_materials(report_date)
     cleaned = str(grade or "").strip().rstrip("%")
     # Historical confirmed rows predate the MIS numerical-grade field.
     # Their *explicit* approved reporting material code already contains
@@ -709,6 +794,9 @@ def _amns_material(material: str, grade: str, report_date: date) -> str:
     percent = Decimal(cleaned)
     if not Decimal("0") < percent < Decimal("100"):
         raise ValueError("Invalid grade percentage")
+    configured = configured_band(material, percent, report_date)
+    if configured:
+        return configured
     name = normalized(material)
     families = {
         "screenedfines": "S.Fines", "screenedfine": "S.Fines",
@@ -998,7 +1086,7 @@ def permit_entry_prefill(report_date: date, request: Request,
                     "Company AMNS 28-Oct reference differs from current Gmail trips/MT; "
                     "do not auto-correct source values"
                 )
-    from app.services.tiom_despatch_client_layout import MATERIAL_COLUMNS
+    from app.services.tiom_despatch_client_layout import approved_materials
     # Suggestions grow from confirmed permit details; inputs also accept new names.
     known = db.execute(select(DespatchPermitDay.buyer, DespatchPermitDay.destination).where(
         DespatchPermitDay.review_status == "CONFIRMED").distinct()).all()
@@ -1009,7 +1097,7 @@ def permit_entry_prefill(report_date: date, request: Request,
     return {**source, "categories": master["categories"],
             "buyerOptions": sorted(buyers, key=str.casefold),
             "destinationOptions": sorted(destinations, key=str.casefold),
-            "materialOptions": MATERIAL_COLUMNS,
+            "materialOptions": approved_materials(report_date),
             "verifiedPermits": sum(x["entry_status"] == "CONFIRMED" for x in source["permits"]),
             "closed": False}
 
@@ -1421,11 +1509,11 @@ def source_mapping_issues(request: Request, to_date: date,
                           db: Session = Depends(get_db)):
     """All actual month-to-date report blockers, with a single-row MIS fix per permit."""
     _user(request, db)
-    from app.services.tiom_despatch_client_layout import MATERIAL_COLUMNS
+    from app.services.tiom_despatch_client_layout import approved_materials
     if to_date < date(2026, 10, 27):
         return {"fromDate": to_date.replace(day=1).isoformat(),
                 "toDate": to_date.isoformat(), "totalMissingTrips": 0,
-                "totalMissingPermits": 0, "items": [], "materialOptions": MATERIAL_COLUMNS,
+                "totalMissingPermits": 0, "items": [], "materialOptions": approved_materials(to_date),
                 "buyerOptions": [], "destinationOptions": []}
     first = to_date.replace(day=1)
     rows = db.scalars(select(DespatchTrip).where(
@@ -1473,7 +1561,7 @@ def source_mapping_issues(request: Request, to_date: date,
         "reusedPermits": len({(x.report_date, x.permit_no) for x in projected
                               if getattr(x, "inherited_from_mis", False)}),
         "buyerOptions": buyers, "destinationOptions": destinations,
-        "materialOptions": MATERIAL_COLUMNS, "tripFields": field_coverage,
+        "materialOptions": approved_materials(to_date), "tripFields": field_coverage,
         "latestImportedDate": (
             latest.isoformat() if (latest := db.scalar(
                 select(func.max(DespatchTrip.report_date)).where(
