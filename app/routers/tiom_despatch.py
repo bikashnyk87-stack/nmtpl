@@ -167,53 +167,119 @@ class MaterialBandInput(BaseModel):
     fe_low: int
     fe_high: int
     effective_from: date
+    edit_key: str | None = None
+
+
+def _can_manage_materials(user, db):
+    if user.admin:
+        return True
+    legacy = set((user.modules or "").split(","))
+    return bool(legacy & {"PRODUCTION", "DESPATCH_REVIEW"} or
+                has_permission(db, user, "TIOM", "DESPATCH_REVIEW", "EDIT") or
+                has_permission(db, user, "TIOM", "PRODUCTION", "EDIT") or
+                has_permission(db, user, "TIOM", "PRODUCTION", "CREATE"))
 
 
 @router.get("/material-master")
 def material_master(request: Request, db: Session = Depends(get_db)):
     user = _user(request, db)
     from app.services.tiom_despatch_client_layout import MATERIAL_COLUMNS
-    return {"legacy": MATERIAL_COLUMNS, "canEdit": bool(user.admin),
-            "items": [{"name": x.name, "code": f"{x.name}({x.fe_low}-{x.fe_high})", "fe_low": x.fe_low,
-                       "fe_high": x.fe_high, "effective_from": x.effective_from.isoformat()}
+    return {"legacy": MATERIAL_COLUMNS, "canEdit": _can_manage_materials(user, db),
+            "items": [{"key": x.code, "name": x.name,
+                       "code": f"{x.name}({x.fe_low}-{x.fe_high})",
+                       "fe_low": x.fe_low, "fe_high": x.fe_high,
+                       "effective_from": x.effective_from.isoformat()}
                       for x in db.scalars(select(DespatchMaterialBand)
                                           .order_by(DespatchMaterialBand.code))]}
+
+
+def _material_band_in_use(db, old):
+    """Conservatively protect source and confirmed MIS references, including aliases."""
+    from app.services.tiom_despatch_client_layout import normalized
+    family = normalized(old.name)
+    code = normalized(f"{old.name}({old.fe_low}-{old.fe_high})")
+    aliases = {family, code, normalized(old.name.removesuffix("mm")),
+               normalized(old.name.replace("-", "x")),
+               normalized(old.name.replace("-", "x").removesuffix("mm"))}
+    # Never change a master when existing source or saved permit rows could
+    # resolve through it. Permit corrections remain in MIS Permit Entry.
+    for value in db.scalars(select(DespatchPermitDay.material).where(
+            DespatchPermitDay.report_date >= old.effective_from).distinct()):
+        if normalized(value) in aliases:
+            return True
+    for value in db.scalars(select(DespatchTrip.material_grade).where(
+            DespatchTrip.report_date >= old.effective_from).distinct()):
+        if normalized(value) in aliases:
+            return True
+    return False
 
 
 @router.post("/material-master")
 def add_material_band(p: MaterialBandInput, request: Request,
                       db: Session = Depends(get_db)):
     csrf(request)
-    user = _user(request, db, edit=True)
+    user = _user(request, db)
+    if not _can_manage_materials(user, db):
+        raise HTTPException(403, "TIOM Production entry/edit or Despatch review permission is required.")
     from app.services.tiom_despatch_client_layout import MATERIAL_COLUMNS, normalized
     from sqlalchemy.exc import IntegrityError
     name = " ".join(p.name.strip().split())
-    # Material names are text, not grade codes or spreadsheet formulas.
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 ._-]{0,79}", name):
         raise HTTPException(422, "Enter a material family without the Fe grade band")
-    # Standardize a size family (10-40, 10x40, 10-40mm) to a single code.
     size = re.fullmatch(r"(\d+)\s*[-xX]\s*(\d+)\s*(?:mm)?", name, re.I)
     if size:
         if int(size[1]) >= int(size[2]):
             raise HTTPException(422, "Invalid material size range")
         name = f"{int(size[1])}-{int(size[2])}mm"
+    # Canonicalize existing families without altering their historical bands.
+    family_names = {"sfines": "S.Fines", "screenedfines": "S.Fines",
+                    "screenedfine": "S.Fines", "cfines": "C.Fines",
+                    "crushedfines": "C.Fines"}
+    name = family_names.get(normalized(name), name)
     if not 0 < p.fe_low < p.fe_high < 100:
         raise HTTPException(422, "Enter a valid non-overlapping Fe grade band")
     if p.effective_from < date(2026, 12, 1):
         raise HTTPException(422, "New grades cannot change historical October/November reporting")
     key = normalized(name)
-    # Existing family rules remain untouched; new families get their own bands.
-    if key in {normalized(x.split("(")[0]) for x in MATERIAL_COLUMNS} | {"screenedfines", "crushedfines", "518", "5x18", "540mm", "1840mm"}:
-        raise HTTPException(422, "Existing material family is protected")
-    for old in db.scalars(select(DespatchMaterialBand)):
-        if normalized(old.name) == key and p.fe_low < old.fe_high and old.fe_low < p.fe_high:
-            raise HTTPException(409, "This material already has an overlapping Fe grade band")
     code = f"{name}({p.fe_low}-{p.fe_high})"
-    # Primary key is normalized to prevent equivalent duplicate inserts.
-    db.add(DespatchMaterialBand(code=normalized(code), name=name, fe_low=p.fe_low,
-                                fe_high=p.fe_high, effective_from=p.effective_from))
-    db.add(DespatchAudit(actor=user.login_id, action="ADD_MATERIAL_BAND",
-                        entity_key=code, reason="Management-configured verified AMNS grade",
+    pk = normalized(code)
+    old = db.get(DespatchMaterialBand, p.edit_key) if p.edit_key else None
+    if p.edit_key and old is None:
+        raise HTTPException(404, "Material grade not found; refresh the master.")
+    if old and (old.name, old.fe_low, old.fe_high, old.effective_from) == (
+            name, p.fe_low, p.fe_high, p.effective_from):
+        return {"ok": True, "code": code}
+    if old and _material_band_in_use(db, old):
+        raise HTTPException(409, "This grade is already referenced by despatch records. "
+                            "Keep the existing band for report history; add a separate "
+                            "non-overlapping grade or correct the source permit in MIS Permit Entry.")
+    for legacy in MATERIAL_COLUMNS:
+        family, lo, hi = re.fullmatch(r"(.+)\((\d+)-(\d+)\)", legacy).groups()
+        if normalized(family) == key and p.fe_low < int(hi) and int(lo) < p.fe_high:
+            raise HTTPException(409, "Overlaps an existing client report grade")
+    for other in db.scalars(select(DespatchMaterialBand)):
+        if old and other.code == old.code:
+            continue
+        if normalized(other.name) == key and p.fe_low < other.fe_high and other.fe_low < p.fe_high:
+            raise HTTPException(409, "This material already has an overlapping Fe grade band")
+    previous = None
+    if old:
+        previous = {"code": f"{old.name}({old.fe_low}-{old.fe_high})",
+                    "effective_from": old.effective_from.isoformat()}
+        if old.code != pk:
+            db.delete(old)
+            db.flush()
+            old = None
+    if old is None:
+        db.add(DespatchMaterialBand(code=pk, name=name, fe_low=p.fe_low,
+                                    fe_high=p.fe_high, effective_from=p.effective_from))
+    else:
+        old.name, old.fe_low, old.fe_high, old.effective_from = (
+            name, p.fe_low, p.fe_high, p.effective_from)
+    db.add(DespatchAudit(actor=user.login_id,
+                        action="EDIT_MATERIAL_BAND" if p.edit_key else "ADD_MATERIAL_BAND",
+                        entity_key=code, reason="TIOM Despatch material master maintenance",
+                        before_json=json.dumps(previous) if previous else None,
                         after_json=json.dumps({"code": code, "effective_from": p.effective_from.isoformat()})))
     try:
         db.commit()
