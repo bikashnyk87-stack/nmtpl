@@ -143,6 +143,10 @@ def configured_band(material, percent, day):
         aliases = {family, normalized(name.removesuffix("mm")),
                    normalized(name.replace("-", "x").removesuffix("mm")),
                    normalized(name.replace("-", "x"))}
+        if family == "sfines":
+            aliases.update({"screenedfines", "screenedfine"})
+        elif family == "cfines":
+            aliases.add("crushedfines")
         if (key in aliases or key == normalized(code)) and Decimal(low) <= percent < Decimal(high):
             return code
     return None
