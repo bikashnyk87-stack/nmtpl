@@ -26,14 +26,38 @@ async function api(path,body){
   if(!r.ok){let data={};try{data=await r.json()}catch(_){};throw Error(data.detail||('HTTP '+r.status));}
   return r.json();
 }
+window.tiomDDEditMaterial=function(i){
+  const row=last.materialMaster?.items?.[i];
+  if(!row||!last.materialMaster.canEdit)return;
+  $('dd_mm_key').value=row.key;
+  $('dd_mm_name').value=row.name;
+  $('dd_mm_low').value=row.fe_low;
+  $('dd_mm_high').value=row.fe_high;
+  $('dd_mm_date').value=row.effective_from;
+  $('dd_mm_save').textContent='Update material';
+  $('dd_mm_cancel').hidden=false;
+  $('dd_mm_name').focus();
+  $('dd_mm_name').scrollIntoView({block:'center'});
+};
+window.tiomDDResetMaterial=function(){
+  $('dd_mm_key').value='';
+  $('dd_mm_name').value='';
+  $('dd_mm_low').value='';
+  $('dd_mm_high').value='';
+  $('dd_mm_date').value=v('dd_to');
+  $('dd_mm_save').textContent='+ Add material';
+  $('dd_mm_cancel').hidden=true;
+};
 window.tiomDDAddMaterial=async function(){
-  const name=v('dd_mm_name').trim(), low=v('dd_mm_low'), high=v('dd_mm_high'), effective=v('dd_mm_date');
+  const name=v('dd_mm_name').trim(), low=v('dd_mm_low'), high=v('dd_mm_high'), effective=v('dd_mm_date'), edit_key=v('dd_mm_key')||null;
   if(!name||!low||!high||!effective||Number(low)>=Number(high))return say('Enter material, valid Fe grade limits and effective date.',true);
+  $('dd_mm_save').disabled=true;
   try{
-    const result=await api('material-master',JSON.stringify({name,fe_low:Number(low),fe_high:Number(high),effective_from:effective}));
+    const result=await api('material-master',JSON.stringify({name,fe_low:Number(low),fe_high:Number(high),effective_from:effective,edit_key}));
     await window.tiomDDPanel('materials');
-    say('Material grade saved: '+result.code);
+    say('Material grade '+(edit_key?'updated: ':'saved: ')+result.code);
   }catch(e){say(e.message,true);}
+  finally{if($('dd_mm_save'))$('dd_mm_save').disabled=false;}
 };
 const dates=()=>new URLSearchParams({from_date:v('dd_from'),to_date:v('dd_to')}).toString();
 function say(s,error=false){if($('dd_notice')){$('dd_notice').textContent=s;$('dd_notice').style.color=error?'#b42318':'#187463';}}
@@ -132,18 +156,20 @@ window.tiomDDPanel=async function(which){
        '</section><div id="dd_editor"></div>';
     } else if(tab==='materials'){
       const master=await api('material-master');
-      $('dd_body').innerHTML='<section class="dd-box"><b>Despatch Material Master</b>'+
-        '<p>Add the exact AMNS material family, approved Fe grade band and first applicable date. Existing material grades and historical records are protected.</p>'+
-        '<div class="dd-scroll"><table><thead><tr><th>Material / Grade</th><th>Effective from</th></tr></thead><tbody>'+
-        (master.legacy||[]).map(x=>'<tr><td>'+h(x)+'</td><td>Existing</td></tr>').join('')+
-        (master.items||[]).map(x=>'<tr><td>'+h(x.code)+'</td><td>'+h(x.effective_from)+'</td></tr>').join('')+
-        '</tbody></table></div>'+
-        (master.canEdit?'<div class="dd-tools"><label>Material family <input id="dd_mm_name" placeholder="10-40mm" maxlength="80"></label>'+
+      last.materialMaster=master;
+      $('dd_body').innerHTML='<section class="dd-box"><h3>Despatch Material Master</h3>'+
+        '<p>Add the exact AMNS material family, approved Fe grade band and first applicable date.</p>'+
+        (master.canEdit?'<div class="dd-tools"><input type="hidden" id="dd_mm_key"><label>Material family <input id="dd_mm_name" placeholder="10-40mm" maxlength="80"></label>'+
          '<label>Fe from % <input id="dd_mm_low" type="number" min="1" max="98" step="1"></label>'+
          '<label>Fe to % (exclusive) <input id="dd_mm_high" type="number" min="2" max="99" step="1"></label>'+
-         '<label>Effective date <input id="dd_mm_date" type="date" value="'+h(v('dd_to'))+'"></label>'+
-         '<button class="btn primary small" onclick="tiomDDAddMaterial()">Add grade</button></div>':'<p>Only management can configure new material grades.</p>')+
-        '</section>';
+         '<label>Effective date <input id="dd_mm_date" type="date" min="2026-12-01" value="'+h(v('dd_to'))+'"></label>'+
+         '<button id="dd_mm_save" class="btn primary small" onclick="tiomDDAddMaterial()">+ Add material</button>'+
+         '<button id="dd_mm_cancel" class="btn secondary small" hidden onclick="tiomDDResetMaterial()">Cancel edit</button></div>':'<p>TIOM Production entry/edit or Despatch review access is required to maintain materials.</p>')+
+        '<div class="dd-scroll"><table><thead><tr><th>Material / Grade</th><th>Effective from</th><th>Action</th></tr></thead><tbody>'+
+        (master.items||[]).map((x,i)=>'<tr><td>'+h(x.code)+'</td><td>'+h(x.effective_from)+'</td><td>'+
+          (master.canEdit?'<button class="btn secondary small" onclick="tiomDDEditMaterial('+i+')">Edit</button>':'—')+'</td></tr>').join('')+
+        (master.legacy||[]).map(x=>'<tr><td>'+h(x)+'</td><td>Existing</td><td>Historical</td></tr>').join('')+
+        '</tbody></table></div><p class="dd-note">New material bands can be edited before they are used. Historical and referenced bands are protected to preserve saved reports.</p></section>';
     } else if(tab==='permits'){
       const reportDate=v('dd_to');
       const data=await api('permit-entry-prefill?report_date='+encodeURIComponent(reportDate));
