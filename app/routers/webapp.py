@@ -4790,9 +4790,15 @@ def tiom_mis_desk(db,user,p):
     )
     if report_shift!='ALL':
         report_q=report_q.where(TiomMisReport.shift==report_shift)
-    reports=list(db.scalars(report_q.order_by(
-        TiomMisReport.operating_date.desc(),TiomMisReport.shift,TiomMisReport.entered_at.desc()
-    ).limit(500)))
+    # Entry register is independent of the month/range report and its 500-row cap.
+    if p.get('entryRegister') is True:
+        reports=list(db.scalars(select(TiomMisReport).where(
+            TiomMisReport.operating_date==day, TiomMisReport.shift==sh
+        ).order_by(TiomMisReport.vehicle_id,TiomMisReport.entered_at.desc(),TiomMisReport.report_id)))
+    else:
+        reports=list(db.scalars(report_q.order_by(
+            TiomMisReport.operating_date.desc(),TiomMisReport.shift,TiomMisReport.entered_at.desc()
+        ).limit(500)))
 
     report_ids=[x.report_id for x in reports]
     report_stats={rid:{'trips':0,'qty':Decimal('0'),'wb':0,'factor':0,'pending':0} for rid in report_ids}
