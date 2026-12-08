@@ -61,8 +61,8 @@
   };
 
   function tiomDraftUser(){return NMTPLNet.safeUser(S.boot?.user?.loginId||S.boot?.user?.name||'anonymous')}
-  function misDraftKey(){return `NMTPL_TIOM_DRAFT:${tiomDraftUser()}:MIS:${v('tm_date')||S.boot.today}:${v('tm_shift')||S.boot.shift}`}
-  function draftSave(){if(T.misEditMode||T.misReportStatus==='SUBMITTED'||T.misReportStatus==='VOID')return;try{localStorage.setItem(misDraftKey(),JSON.stringify(collectMis(false)));const x=q('tm_draft_state');if(x)x.textContent='Local draft saved';}catch(_){}}
+  function misDraftKey(){return `NMTPL_TIOM_DRAFT:${tiomDraftUser()}:MIS:${T.mis?.date||v('tm_date')||S.boot.today}:${T.mis?.shift||v('tm_shift')||S.boot.shift}`}
+  function draftSave(){if(T.misEditMode||T.misReportStatus==='SUBMITTED'||T.misReportStatus==='VOID')return;if(T.misReportId){if(q('tm_draft_state'))q('tm_draft_state').textContent='Unsaved report changes — Save Draft or Submit.';return}try{localStorage.setItem(misDraftKey(),JSON.stringify(collectMis(false)));const x=q('tm_draft_state');if(x)x.textContent='Local draft saved';}catch(_){}}
   function draftRestore(){
     try{
       const raw=localStorage.getItem(misDraftKey());if(!raw)return;
@@ -74,11 +74,53 @@
     }catch(e){console.warn('TIOM local MIS draft restore failed',e)}
   }
   function renderMisEntry(){
-    const d=T.mis;
-    html('tiom_prod_body',`<div class="tiom-mis-toolbar"><b>MIS DRIVER SHIFT ENTRY</b><label>Date<input id="tm_date" type="date" value="${safe(d?.date||S.boot.today)}"></label><label>Shift<select id="tm_shift">${shiftOpts(d?.shift||S.boot.shift)}</select></label><button id="tm_load" class="btn primary small" onclick="loadTiomMis()">Load</button><span id="tm_draft_state" class="tiom-state"></span></div><div id="tiom_mis_body"><div class="loading">Loading MIS entry…</div></div>`);
+    const d=T.openMisContext||T.lastMisContext||T.mis;
+    T.openMisContext=null;
+    html('tiom_prod_body',`<div class="tiom-mis-toolbar"><b>MIS DRIVER SHIFT ENTRY</b><button type="button" class="btn secondary tiny" id="tm_prev_day" onclick="stepMisDate(-1)" title="Previous day">‹</button><label>Date<input id="tm_date" type="date" value="${safe(d?.date||S.boot.today)}" onchange="changeMisContext()"></label><button type="button" class="btn secondary tiny" id="tm_next_day" onclick="stepMisDate(1)" title="Next day">›</button><label>Shift<select id="tm_shift" onchange="changeMisContext()">${shiftOpts(d?.shift||S.boot.shift)}</select></label><button id="tm_load" class="btn secondary small" onclick="changeMisContext()">Refresh</button><span id="tm_shift_hours" class="note"></span><span id="tm_draft_state" class="tiom-state"></span></div><div id="tiom_mis_body"><div class="loading">Loading MIS entry…</div></div>`);
     loadTiomMis();
   }
-  window.loadTiomMis=function(){appRun(function(d){T.mis=d;T.misReportId='';T.pendingMisReportId='';T.misReportStatus='';T.currentMisReport=null;T.depRows=Math.max(1,(d.deployments||[]).length);T.misRows=15;renderMisDesk();setTimeout(()=>{draftRestore();if(T.openReportAfterLoad){const id=T.openReportAfterLoad,unlock=T.unlockAfterLoad;T.openReportAfterLoad='';T.unlockAfterLoad=false;loadMisReport(id,unlock)}},0)},function(e){html('tiom_mis_body',`<div class="bad">${safe(e.message)}</div>`)}).getTiomMisDesk({date:v('tm_date')||S.boot.today,shift:v('tm_shift')||S.boot.shift})};
+  function restoreMisSelectors(context){if(!context)return;if(q('tm_date'))q('tm_date').value=context.date;if(q('tm_shift'))q('tm_shift').value=context.shift}
+  window.stepMisDate=function(delta){
+    if(T.savingMis||T.loadingMis||T.misEditMode)return;
+    const date=new Date((v('tm_date')||S.boot.today)+'T12:00:00Z');if(!Number.isFinite(date.getTime()))return;
+    date.setUTCDate(date.getUTCDate()+delta);q('tm_date').value=date.toISOString().slice(0,10);changeMisContext();
+  };
+  window.changeMisContext=function(){
+    const target={date:v('tm_date'),shift:v('tm_shift')},previous=T.mis;
+    if(!target.date||!target.shift||T.savingMis||T.loadingMis||T.loadingMisReport||T.misEditMode){restoreMisSelectors(previous);return}
+    if(q('tm_driver_panel')&&previous){
+      restoreMisSelectors(previous);
+      if(hasDirtyMachineSetup()){toast('Save pending Machine Setup changes before changing date or shift.',true);return}
+      if(T.misReportId&&!['SUBMITTED','VOID'].includes(T.misReportStatus)){
+        if(!confirm('Leave this saved draft? Save Draft first if you have changed it. Continue without saving?'))return;
+      }else if(!T.misReportId&&(v('tm_vehicle')||v('tm_ref')||v('tm_notes')||collectTripRows().some(r=>r.materialId||r.sourceLocationId||r.machineId||r.destinationLocationId||r.wbMovementKey||r.loadingTime||r.unloadingTime))){
+        draftSave(); // Preserve the unsaved new report under the OLD date/shift.
+      }
+    }
+    loadTiomMis(target);
+  };
+  window.loadTiomMis=function(target){
+    if(T.loadingMis||T.savingMis||T.loadingMisReport)return;
+    const request=target||{date:v('tm_date')||S.boot.today,shift:v('tm_shift')||S.boot.shift};
+    const body=q('tiom_mis_body'),previous=q('tm_driver_panel')?T.mis:null;
+    if(!body)return;
+    T.loadingMis=true;setMisContextLocked(true);body.inert=true;
+    if(q('tm_draft_state'))q('tm_draft_state').textContent='Loading selected date / shift…';
+    appRun(function(d){
+      T.loadingMis=false;if(q('tiom_mis_body')!==body)return;body.inert=false;
+      resetMisEditState();T.mis=d;T.lastMisContext={date:d.date,shift:d.shift};restoreMisSelectors(d);
+      T.misReportId='';T.pendingMisReportId='';T.misReportStatus='';T.currentMisReport=null;T.lastVehicleId='';
+      T.depRows=Math.max(1,(d.deployments||[]).length);T.misRows=15;renderMisDesk();setMisContextLocked(false);
+      if(q('tm_shift_hours'))q('tm_shift_hours').textContent=(d.shiftStart||'')+' – '+(d.shiftEnd||'');
+      if(q('tm_draft_state'))q('tm_draft_state').textContent='';
+      if(T.openReportAfterLoad){const id=T.openReportAfterLoad,unlock=T.unlockAfterLoad;T.openReportAfterLoad='';T.unlockAfterLoad=false;loadMisReport(id,unlock)}
+      else draftRestore();
+    },function(e){
+      T.loadingMis=false;if(q('tiom_mis_body')!==body)return;body.inert=false;setMisContextLocked(false);
+      if(previous){restoreMisSelectors(previous);toast(e.message,true);if(q('tm_draft_state'))q('tm_draft_state').textContent='Load failed — previous shift retained.'}
+      else html('tiom_mis_body','<div class="bad">'+safe(e.message)+'</div>');
+    }).getTiomMisDesk({date:request.date,shift:request.shift,entryRegister:true})
+  };
 
   function renderMisDesk(){
     const d=T.mis;if(!d)return;
@@ -128,6 +170,7 @@
         <div id="tm_summary"></div>${recipientEditor('tm_recipients',d.managementRecipients||[])}
       </details>`);
     q('tm_driver_panel')?.before(q('tm_dep_panel'));
+    q('tm_dep_panel')?.before(q('tm_shift_entries'));
     renderDeploymentRows();renderMachineHistory();renderShiftEntries();deploymentChanged();renderMisRows();for(let i=0;i<T.misRows;i++){updateMisQty(i);updateLead(i)}renderMisSummaryCompare(d.summaryToday||d.summary,d.summaryRange||d.summary);wireKmrCalc();
   }
 
@@ -219,14 +262,16 @@
       const driver=(d.operators||[]).find(x=>x.id===r.operatorId)?.label||r.operatorId||'—';
       const status=safe(r.status),search=safe([vehicle,driver,r.paperRef,r.status].join(' ').toLowerCase());
       const action=r.status==='VOID'?'View':r.status==='SUBMITTED'?'Edit (Key)':'Edit';
-      return '<tr data-search="'+search+'"><td>'+safe(vehicle)+'</td><td>'+safe(driver)+'</td><td>'+safe(r.paperRef||'—')+'</td><td>'+n(r.tripCount||0)+'</td><td>'+n(r.totalQtyMt||0)+'</td><td>'+status+' · v'+safe(r.version||1)+'</td><td><button class="btn secondary tiny" type="button" onclick="openShiftEntry('+i+',false)">View</button> '+(r.status==='VOID'?'':'<button class="btn primary tiny" type="button" onclick="openShiftEntry('+i+',true)">'+action+'</button>')+'</td></tr>';
+      return '<tr data-status="'+status+'" data-search="'+search+'"><td>'+safe(vehicle)+'</td><td>'+safe(driver)+'</td><td>'+safe(r.paperRef||'—')+'</td><td>'+n(r.tripCount||0)+'</td><td>'+n(r.totalQtyMt||0)+'</td><td>'+status+' · v'+safe(r.version||1)+'</td><td><button class="btn secondary tiny" type="button" onclick="openShiftEntry('+i+',false)">View</button> '+(r.status==='VOID'?'':'<button class="btn primary tiny" type="button" onclick="openShiftEntry('+i+',true)">'+action+'</button>')+'</td></tr>';
     }).join('');
     T.shiftEntries=reports;
-    html('tm_shift_entries','<div class="tiom-card-title"><b>SAVED SHIFT ENTRIES · '+reports.length+'</b><input id="tm_shift_search" placeholder="Search truck / driver / ref" oninput="filterShiftEntries()"></div><div class="table-wrap"><table class="tiom-entry-table"><thead><tr><th>Vehicle</th><th>Driver</th><th>Ref</th><th>Trips</th><th>MT</th><th>Status</th><th>Action</th></tr></thead><tbody id="tm_shift_entry_rows">'+(body||'<tr><td colspan="7">No entries saved for this shift.</td></tr>')+'</tbody></table></div>');
+    const submitted=reports.filter(r=>r.status==='SUBMITTED').length,drafts=reports.filter(r=>r.status==='DRAFT').length;
+    html('tm_shift_entries','<div class="tiom-card-title"><div><b>SAVED SHIFT ENTRIES · '+reports.length+'</b><span>'+safe(d.date)+' · Shift '+safe(d.shift)+' · '+submitted+' submitted · '+drafts+' drafts</span></div><div class="report-buttons"><button class="btn primary tiny" onclick="newMisReport();document.getElementById(&quot;tm_driver_panel&quot;)?.scrollIntoView({block:&quot;nearest&quot;})">+ New Report</button></div></div><div class="tiom-mis-toolbar"><input id="tm_shift_search" placeholder="Search truck / driver / ref" oninput="filterShiftEntries()"><select id="tm_shift_status" onchange="filterShiftEntries()"><option value="">All statuses</option><option value="DRAFT">Draft</option><option value="SUBMITTED">Submitted</option><option value="VOID">Void</option></select></div><div class="table-wrap"><table class="tiom-entry-table"><thead><tr><th>Vehicle</th><th>Driver</th><th>Ref</th><th>Trips</th><th>MT</th><th>Status</th><th>Action</th></tr></thead><tbody id="tm_shift_entry_rows">'+(body||'<tr><td colspan="7">No entries saved for this shift.</td></tr>')+'</tbody></table></div>');
   }
-  window.filterShiftEntries=function(){const term=v('tm_shift_search').trim().toLowerCase();q('tm_shift_entry_rows')?.querySelectorAll('tr[data-search]').forEach(r=>{r.hidden=!r.dataset.search.includes(term)})};
+  window.filterShiftEntries=function(){const term=v('tm_shift_search').trim().toLowerCase(),status=v('tm_shift_status');q('tm_shift_entry_rows')?.querySelectorAll('tr[data-search]').forEach(r=>{r.hidden=!r.dataset.search.includes(term)||(status&&r.dataset.status!==status)})};
   window.openShiftEntry=function(i,edit){
-    const r=T.shiftEntries?.[i];if(!r||T.savingMis)return;
+    const r=T.shiftEntries?.[i];if(!r||T.savingMis||T.loadingMis||T.loadingMisReport)return;
+    if(typeof hasDirtyMachineSetup==='function'&&hasDirtyMachineSetup()){toast('Save pending Machine Setup changes before switching reports.',true);return}
     if(T.misEditMode||(!['SUBMITTED','VOID'].includes(T.misReportStatus)&&(v('tm_vehicle')||collectTripRows().some(r=>r.materialId||r.sourceLocationId||r.destinationLocationId||r.machineId||r.wbMovementKey||r.loadingTime||r.unloadingTime)))){
       if(!confirm('Switch report? Unsaved changes in the current report will be discarded. Save first if needed.'))return;
     }
@@ -530,7 +575,7 @@
     T.misRows=Math.max(15,output.length);renderMisRows(output);draftSave();
   };
   function resetMisEditState(){T.misEditMode=false;T.misEditKey='';T.misEditReason=''}
-  function setMisContextLocked(locked){['tm_date','tm_shift','tm_load'].forEach(id=>{if(q(id))q(id).disabled=!!locked})}
+  function setMisContextLocked(locked){['tm_date','tm_shift','tm_load','tm_prev_day','tm_next_day'].forEach(id=>{if(q(id))q(id).disabled=!!locked})}
   function renderMisEditBanner(){
     var old=q('mis_edit_banner');if(old)old.remove();
     if(!T.misEditMode||!T.currentMisReport)return;
@@ -550,6 +595,7 @@
   }
   function misSaveButtonsBusy(busy){
     T.savingMis=!!busy;
+    setMisContextLocked(!!busy||T.misEditMode);
     if(q('tm_save_draft'))q('tm_save_draft').disabled=!!busy||T.misEditMode;
     if(q('tm_submit'))q('tm_submit').disabled=!!busy;
     if(q('tm_draft_state'))q('tm_draft_state').textContent=busy?'Saving; checking server confirmation…':'';
@@ -602,10 +648,11 @@
     })[method](payload);
   };
   window.clearMisForm=function(){if(!confirm('Clear this driver shift form? Unsaved entries in this form will be removed.'))return;try{localStorage.removeItem(misDraftKey())}catch(_){}resetMisEditState();T.misReportId='';T.pendingMisReportId='';T.misReportStatus='';T.currentMisReport=null;T.depRows=Math.max(1,(T.mis?.deployments||[]).length);T.misRows=15;T.lastVehicleId='';setMisContextLocked(false);renderMisDesk()};
-  window.newMisReport=function(){resetMisEditState();T.misReportId='';T.pendingMisReportId='';T.misReportStatus='';T.currentMisReport=null;T.depRows=Math.max(1,(T.mis?.deployments||[]).length);T.misRows=15;T.lastVehicleId='';setMisContextLocked(false);renderMisDesk()};
+  window.newMisReport=function(){if(T.savingMis||T.loadingMis||T.loadingMisReport)return;if(hasDirtyMachineSetup()){toast('Save pending Machine Setup changes before starting a new report.',true);return}if((T.misEditMode||T.misReportStatus==='DRAFT'||(!T.misReportId&&(v('tm_vehicle')||v('tm_ref')||v('tm_notes'))))&&!confirm('Start a new report? Unsaved changes in this report will be discarded.'))return;try{localStorage.removeItem(misDraftKey())}catch(_){}resetMisEditState();T.misReportId='';T.pendingMisReportId='';T.misReportStatus='';T.currentMisReport=null;T.depRows=Math.max(1,(T.mis?.deployments||[]).length);T.misRows=15;T.lastVehicleId='';setMisContextLocked(false);renderMisDesk()};
   window.loadMisReport=function(id,unlockAfter,clearLocalDraft=false){
-    resetMisEditState();
-    appRun(function(r){if(clearLocalDraft){try{localStorage.removeItem(misDraftKey())}catch(_){}}T.misReportId=id;T.misReportStatus=r.status||'';T.currentMisReport=r;fillMisForm(r,false);const b=q('mis_status_badge');if(b)b.textContent=r.status+(r.version?' · v'+r.version:'');loadTiomWbSuggestions(false);if(unlockAfter&&r.status==='SUBMITTED')setTimeout(requestMisEdit,0)},function(e){toast(e.message,true)}).getTiomMisReport({reportId:id})
+    if(T.loadingMisReport||T.loadingMis||T.savingMis)return;
+    T.loadingMisReport=true;setMisContextLocked(true);const body=q('tiom_mis_body');if(body)body.inert=true;
+    appRun(function(r){T.loadingMisReport=false;if(q('tiom_mis_body')!==body)return;if(body)body.inert=false;resetMisEditState();if(clearLocalDraft){try{localStorage.removeItem(misDraftKey())}catch(_){}}T.misReportId=id;T.misReportStatus=r.status||'';T.currentMisReport=r;fillMisForm(r,false);const b=q('mis_status_badge');if(b)b.textContent=r.status+(r.version?' · v'+r.version:'');loadTiomWbSuggestions(false);if(unlockAfter&&r.status==='SUBMITTED')setTimeout(requestMisEdit,0)},function(e){T.loadingMisReport=false;if(q('tiom_mis_body')!==body)return;if(body)body.inert=false;setMisContextLocked(!!T.misEditMode);toast(e.message,true)}).getTiomMisReport({reportId:id})
   };
   function renderMisViewNav(r){
     var old=q('mis_view_nav');if(old)old.remove();
@@ -616,10 +663,10 @@
     var editButton=r.status==='SUBMITTED'?'<button class="btn primary tiny" onclick="requestMisEdit()">Edit (Key)</button>':'';
     var corrected=r.correctedBy?'<span>Last corrected by '+safe(r.correctedBy)+(r.correctedAt?' · '+safe(r.correctedAt):'')+'</span>':'';
     var el=document.createElement('div');el.id='mis_view_nav';el.className='panel tiom-sap-card tiom-report-switcher';
-    el.innerHTML='<div class="tiom-card-title"><div><b>VIEWING SAVED TRIPPER REPORT</b><span>'+safe(r.date)+' · Shift '+safe(r.shift)+' · version '+safe(r.version||1)+'</span>'+corrected+'</div><div class="report-buttons">'+editButton+'<button class="btn secondary tiny" onclick="document.getElementById(&quot;tm_shift_entries&quot;)?.scrollIntoView({block:&quot;nearest&quot;})">↓ Saved Shift Entries</button><button class="btn primary tiny" onclick="newMisReport()">New Report</button></div></div><div class="tiom-driver-grid"><label>Select another Tripper / Report<select id="tm_report_switch" onchange="viewSiblingMisReport(this.value)">'+options+'</select></label><label>Current status<input readonly value="'+safe(r.status)+' · v'+safe(r.version||1)+'"></label></div>';
+    el.innerHTML='<div class="tiom-card-title"><div><b>VIEWING SAVED TRIPPER REPORT</b><span>'+safe(r.date)+' · Shift '+safe(r.shift)+' · version '+safe(r.version||1)+'</span>'+corrected+'</div><div class="report-buttons">'+editButton+'<button class="btn secondary tiny" onclick="document.getElementById(&quot;tm_shift_entries&quot;)?.scrollIntoView({block:&quot;nearest&quot;})">↑ Saved Shift Entries</button><button class="btn primary tiny" onclick="newMisReport()">New Report</button></div></div><div class="tiom-driver-grid"><label>Select another Tripper / Report<select id="tm_report_switch" onchange="viewSiblingMisReport(this.value)">'+options+'</select></label><label>Current status<input readonly value="'+safe(r.status)+' · v'+safe(r.version||1)+'"></label></div>';
     if(q('tm_driver_panel'))q('tm_driver_panel').before(el);
   }
-  window.viewSiblingMisReport=function(id){if(id&&id!==T.misReportId)loadMisReport(id,false)};
+  window.viewSiblingMisReport=function(id){if(!id||id===T.misReportId)return;const i=(T.shiftEntries||[]).findIndex(r=>r.reportId===id);if(i>=0)openShiftEntry(i,false);else if(!T.misEditMode)loadMisReport(id,false);if(q('tm_report_switch'))q('tm_report_switch').value=T.misReportId};
   window.backToSavedReports=function(){resetMisEditState();T.prodTab='SAVED';tiomProdTab('SAVED')};
   function setMisLocked(locked){
     ['tm_driver_panel','tm_trip_panel'].forEach(id=>q(id)?.querySelectorAll('input,select,button').forEach(el=>el.disabled=!!locked));
@@ -638,7 +685,7 @@
     T.misRows=Math.max(15,Math.min(80,(r.rows||[]).length||15));renderMisRows(r.rows||[]);wireKmrCalc();wireDriverMeterCalc();
     if(q('tm_wb_linked'))q('tm_wb_linked').innerHTML='';
     if(q('tm_wb_available'))q('tm_wb_available').innerHTML='';
-    setMisContextLocked(!local&&!!r.reportId);
+    setMisContextLocked(!!T.misEditMode);
     setMisLocked(r.status==='SUBMITTED'||r.status==='VOID');
     renderMisViewNav(local?null:r);
     if(local&&q('tm_draft_state'))q('tm_draft_state').textContent='Local draft restored'
@@ -831,6 +878,7 @@
   };
   window.editSavedReport=function(id,unlock){
     T.savedFilter={from:v('ts_from')||(T.savedFilter&&T.savedFilter.from)||S.boot.today,to:v('ts_to')||(T.savedFilter&&T.savedFilter.to)||S.boot.today,shift:v('ts_shift')||(T.savedFilter&&T.savedFilter.shift)||'ALL',search:v('ts_search')||(T.savedFilter&&T.savedFilter.search)||''};
+    const report=(T.savedReports||[]).find(r=>r.reportId===id);if(report)T.openMisContext={date:report.date,shift:report.shift};
     T.openReportAfterLoad=id;T.unlockAfterLoad=!!unlock;T.prodTab='MIS';tiomProdTab('MIS');
   };
   window.configureMisEditKey=function(){
