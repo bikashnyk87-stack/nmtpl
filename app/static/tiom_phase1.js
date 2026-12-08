@@ -437,7 +437,7 @@
     const out={manual:0,wb:0,manualMt:0,wbMt:0,pendingQty:0};
     for(const r of rows){
       if(!r.wbMovementKey&&!r.materialId&&!r.sourceLocationId&&!r.machineId&&!r.destinationLocationId&&!r.loadingTime&&!r.unloadingTime)continue;
-      const wb=!!r.wbMovementKey,qty=wb?(r.qtyMt===''||r.qtyMt==null?null:Number(r.qtyMt)):factorForMaterial(r.materialId);
+      const wb=!!r.wbMovementKey,qty=wb||(['SUBMITTED','VOID'].includes(T.misReportStatus)&&!T.misEditMode)?(r.qtyMt===''||r.qtyMt==null?null:Number(r.qtyMt)):factorForMaterial(r.materialId);
       out[wb?'wb':'manual']++;
       if(qty==null||!Number.isFinite(Number(qty)))out.pendingQty++;
       else out[wb?'wbMt':'manualMt']+=Number(qty);
@@ -501,7 +501,7 @@
     const el=q('tm_qty_'+i);if(!el)return;
     // A linked WB row must continue to show its actual weighed tonnage.
     if(v('tm_wb_'+i)){el.textContent=el.dataset.qty!==''&&el.dataset.qty!=null?'WB '+n(el.dataset.qty):'WB weight';return}
-    const f=factorForMaterial(v('tm_mat_'+i));
+    const f=['SUBMITTED','VOID'].includes(T.misReportStatus)&&!T.misEditMode?(el.dataset.qty===''||el.dataset.qty==null?null:Number(el.dataset.qty)):factorForMaterial(v('tm_mat_'+i));
     el.textContent=!v('tm_mat_'+i)?'—':f==null?'Qty pending':n(f,2)+' MT';
   };
   function wireDriverMeterCalc(){const ka=parseFloat(v('tm_open_kmr')),kb=parseFloat(v('tm_close_kmr')),ha=parseFloat(v('tm_open_hmr')),hb=parseFloat(v('tm_close_hmr'));if(q('tm_km_run'))q('tm_km_run').value=Number.isFinite(ka)&&Number.isFinite(kb)&&kb>=ka?(kb-ka).toFixed(2):'';if(q('tm_hmr_run'))q('tm_hmr_run').value=Number.isFinite(ha)&&Number.isFinite(hb)&&hb>=ha?(hb-ha).toFixed(2):''}
@@ -619,7 +619,7 @@
     const copies=Number(count)||1;
     if(!Number.isInteger(copies)||copies<1||copies>80-filled.length-1){toast('Maximum 80 trips per report. '+(80-filled.length-1)+' spaces remaining; no rows copied.',true);return}
     const safeCopy={materialId:original.materialId,sourceLocationId:original.sourceLocationId,destinationLocationId:original.destinationLocationId,machineId:original.machineId,deploymentId:original.deploymentId||'',loadingTime:'',unloadingTime:'',wbMovementKey:'',qtyMt:null,leadKm:null};
-    const output=[...filled,original,...Array.from({length:copies},()=>({...safeCopy}))];
+    const output=[...rows.filter((x,i)=>i===idx||x.wbMovementKey||x.materialId||x.sourceLocationId||x.destinationLocationId||x.machineId||x.loadingTime||x.unloadingTime),...Array.from({length:copies},()=>({...safeCopy}))];
     T.misRows=Math.max(15,output.length);renderMisRows(output);draftSave();
   };
   function resetMisEditState(){T.misEditMode=false;T.misEditKey='';T.misEditReason=''}
@@ -727,6 +727,7 @@
   function setMisLocked(locked){
     ['tm_driver_panel','tm_trip_panel'].forEach(id=>q(id)?.querySelectorAll('input,select,button').forEach(el=>el.disabled=el.id==='tm_show_times'?false:!!locked));
     if(q('tm_save_next'))q('tm_save_next').disabled=!!locked||T.misEditMode;
+    for(let i=0;i<T.misRows;i++)updateMisQty(i);renderTripEntryTotals();
     if(q('tm_submit')){q('tm_submit').disabled=!!locked;q('tm_submit').textContent='Save'}
     if(locked&&q('tm_draft_state'))q('tm_draft_state').textContent=T.misReportStatus==='VOID'?'VOID report is permanently read-only.':'Saved report is read-only. Use Edit (Key) for an authorized correction.';
   }
