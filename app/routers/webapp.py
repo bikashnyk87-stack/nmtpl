@@ -4971,6 +4971,20 @@ def get_tiom_wb_suggestions(db,user,p):
                            'available':len(out),'unmappedRows':sum(not (x.get('materialId') and x.get('sourceLocationId') and x.get('destinationLocationId')) for x in out)},
             'message':f'{len(out)} available; {other_linked} already linked to another MIS report; {other_vehicle} WB movements belong to other vehicles. Latest confirmed batch: {batch.file_name}.'}
 
+def _tiom_trip_deployment_metadata(remarks):
+    """Read an optional explicit assignment reference, not a fabricated trip time."""
+    text=str(remarks or '')
+    if text.startswith('[DEPLOYMENT:') and ']' in text:
+        head,tail=text.split(']',1)
+        return head[len('[DEPLOYMENT:'):],tail.lstrip()
+    return '',text
+
+
+def _tiom_trip_deployment_remark(deployment_id,remarks):
+    _,note=_tiom_trip_deployment_metadata(remarks)
+    return short(('[DEPLOYMENT:'+str(deployment_id)+'] ' if deployment_id else '')+note)
+
+
 def get_tiom_mis_report(db,user,p):
     require(user,'PRODUCTION'); report=db.get(TiomMisReport,str((p or {}).get('reportId') or ''))
     if not report: raise HTTPException(404,'MIS report not found.')
@@ -4987,7 +5001,7 @@ def get_tiom_mis_report(db,user,p):
         d=details.get(r.row_id); rec=recs.get(r.row_id); wb=wbmap.get(rec.wb_movement_key) if rec and rec.wb_movement_key else None; lead=leads.get(r.row_id)
         trip_rows.append({'rowNo':r.row_no,'loadingTime':r.loading_at.strftime('%H:%M') if r.loading_at else '','unloadingTime':r.unloading_at.strftime('%H:%M') if r.unloading_at else '',
             'materialId':d.material_id if d else '','sourceLocationId':d.source_location_id if d else '','destinationLocationId':d.destination_location_id if d else '','machineId':d.machine_id if d else '',
-            'factor':float(d.factor_mt_per_trip) if d and d.factor_mt_per_trip is not None else None,'qtyMt':float(d.calculated_qty_mt) if d and d.calculated_qty_mt is not None else None,'remarks':r.remarks or '',
+            'factor':float(d.factor_mt_per_trip) if d and d.factor_mt_per_trip is not None else None,'qtyMt':float(d.calculated_qty_mt) if d and d.calculated_qty_mt is not None else None,'deploymentId':_tiom_trip_deployment_metadata(r.remarks)[0],'remarks':_tiom_trip_deployment_metadata(r.remarks)[1],
             'benchRl':lead.bench_rl_m if lead else None,'routeMode':lead.route_mode if lead else '','leadKm':float(lead.lead_km) if lead and lead.lead_km is not None else None,'leadStatus':lead.lead_status if lead else 'NOT_CAPTURED',
             'wbMovementKey':rec.wb_movement_key if rec and rec.wb_movement_key else '', 'wbMovementNo':wb.movement_no if wb else '', 'quantitySource':'WB' if wb else 'TRIP_FACTOR'})
     hmr_run=(report.closing_hmr-report.opening_hmr) if report.opening_hmr is not None and report.closing_hmr is not None and report.closing_hmr>=report.opening_hmr else None
@@ -5118,6 +5132,8 @@ def save_tiom_mis_report(db,user,p,submit=False):
         db.execute(delete(TiomMisTripRow).where(TiomMisTripRow.report_id==report.report_id))
         db.flush()
     rows_payload=p.get('rows') if isinstance(p.get('rows'),list) else []
+    if len(rows_payload)>80:
+        raise HTTPException(422,'Maximum 80 individual trips per report. Split into separate reports; no rows were discarded.')
     deployments=list(db.scalars(select(TiomSourceDeployment).where(
         TiomSourceDeployment.operating_date==day,TiomSourceDeployment.shift==sh,TiomSourceDeployment.active.is_(True)
     )))
@@ -5133,7 +5149,7 @@ def save_tiom_mis_report(db,user,p,submit=False):
     already_linked={r.wb_movement_key:r.row_id for r in db.scalars(select(TiomMisReconciliation).where(TiomMisReconciliation.wb_movement_key.is_not(None)))}
     source_contexts=_tiom_source_context_map(db,day,sh)
     kept=0; linked_count=0; lead_ok_count=0; lead_missing_count=0
-    for i,item in enumerate(rows_payload[:80],start=1):
+    for i,item in enumerate(rows_payload,start=1):
         if not isinstance(item,dict): continue
         wb_key=str(item.get('wbMovementKey') or '').strip()
         material_id=str(item.get('materialId') or '').strip(); source_id=str(item.get('sourceLocationId') or '').strip(); dest_id=str(item.get('destinationLocationId') or '').strip(); machine_id=str(item.get('machineId') or '').strip(); lt=str(item.get('loadingTime') or '').strip(); ut=str(item.get('unloadingTime') or '').strip()
@@ -5176,9 +5192,25 @@ def save_tiom_mis_report(db,user,p,submit=False):
             unloading+=timedelta(days=1)
         dep_matches=[d for d in deployments if d.source_location_id==source_id and d.machine_id==machine_id]
         machine_deployments=[d for d in deployments if d.machine_id==machine_id]
-        multiple_locations=len({d.source_location_id for d in machine_deployments})>1
-        if multiple_locations and not loading:
-            raise HTTPException(422,f'Row {i}: enter Load time for {machine_id}; it worked at more than one location this shift.')
+        # Exact source + machine is sufficient when that assignment is unique.
+        # For repeated visits to the same source, require an explicit deployment
+        # selection OR the genuine loading time. Never invent a timestamp.
+        deployment_id=str(item.get('deploymentId') or '').strip()
+        if deployment_id:
+            chosen=next((d for d in dep_matches if d.deployment_id==deployment_id),None)
+            if not chosen:
+                raise HTTPException(409,f'Row {i}: selected deployment no longer matches the machine/source. Reload Machine Setup.')
+            if loading and not ((chosen.from_at is None or aware(chosen.from_at)<=aware(loading)) and (chosen.to_at is None or aware(loading)<aware(chosen.to_at))):
+                raise HTTPException(409,f'Row {i}: loading time is outside the selected deployment.')
+        elif not loading and len(dep_matches)>1:
+            raise HTTPException(422,f'Row {i}: choose the working period for {machine_id} at {source_id}, or enter the actual loading time.')
+        elif len(dep_matches)==1:
+            deployment_id=dep_matches[0].deployment_id
+        elif loading:
+            matching_periods=[d for d in dep_matches if (d.from_at is None or aware(d.from_at)<=aware(loading)) and (d.to_at is None or aware(loading)<aware(d.to_at))]
+            if len(matching_periods)>1:
+                raise HTTPException(409,f'Row {i}: overlapping machine deployments. Correct Machine Setup or choose the verified working period.')
+            if len(matching_periods)==1: deployment_id=matching_periods[0].deployment_id
         if dep_matches and loading and not any(
             (d.from_at is None or aware(d.from_at)<=aware(loading)) and
             (d.to_at is None or aware(loading)<aware(d.to_at))
@@ -5205,6 +5237,7 @@ def save_tiom_mis_report(db,user,p,submit=False):
             )
             db.add(auto_dep); db.flush()
             deployments.append(auto_dep)
+            deployment_id=auto_dep.deployment_id
         if wb:
             factor=None; qty=Decimal(wb.net_kg or 0)/Decimal('1000')
             material_raw=wb.material_name or wb.material_code or prod.name
@@ -5212,7 +5245,7 @@ def save_tiom_mis_report(db,user,p,submit=False):
         else:
             factor_row,factor=_tiom_material_factor(db,prod,day); qty=factor if factor is not None else None
             material_raw=prod.name; source_raw=source_id; destination_raw=dest_id
-        row_id=str(uuid4()); r=TiomMisTripRow(row_id=row_id,report_id=report.report_id,row_no=i,loading_at=loading,unloading_at=unloading,material_raw=material_raw,source_raw=source_raw,destination_raw=destination_raw,remarks=short(str(item.get('remarks') or '')),created_at=now_local())
+        row_id=str(uuid4()); r=TiomMisTripRow(row_id=row_id,report_id=report.report_id,row_no=i,loading_at=loading,unloading_at=unloading,material_raw=material_raw,source_raw=source_raw,destination_raw=destination_raw,remarks=_tiom_trip_deployment_remark(deployment_id,item.get('remarks')),created_at=now_local())
         db.add(r); db.flush()
         db.add(TiomMisTripDetail(row_id=row_id,machine_id=machine_id,material_id=material_id,source_location_id=source_id,destination_location_id=dest_id,factor_mt_per_trip=factor,calculated_qty_mt=qty,entered_at=now_local()))
         source_ctx=source_contexts.get(source_id)
