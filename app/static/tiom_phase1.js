@@ -62,7 +62,7 @@
 
   function tiomDraftUser(){return NMTPLNet.safeUser(S.boot?.user?.loginId||S.boot?.user?.name||'anonymous')}
   function misDraftKey(){return `NMTPL_TIOM_DRAFT:${tiomDraftUser()}:MIS:${T.mis?.date||v('tm_date')||S.boot.today}:${T.mis?.shift||v('tm_shift')||S.boot.shift}`}
-  function draftSave(){if(T.misEditMode||T.misReportStatus==='SUBMITTED'||T.misReportStatus==='VOID')return;if(T.misReportId){if(q('tm_draft_state'))q('tm_draft_state').textContent='Unsaved report changes — use Save.';return}try{localStorage.setItem(misDraftKey(),JSON.stringify(collectMis(false)));const x=q('tm_draft_state');if(x)x.textContent='Local draft saved';}catch(_){}}
+  function draftSave(){if(typeof renderTripEntryTotals==='function')renderTripEntryTotals();if(T.misEditMode||T.misReportStatus==='SUBMITTED'||T.misReportStatus==='VOID')return;if(T.misReportId){if(q('tm_draft_state'))q('tm_draft_state').textContent='Unsaved report changes — use Save.';return}try{localStorage.setItem(misDraftKey(),JSON.stringify(collectMis(false)));const x=q('tm_draft_state');if(x)x.textContent='Local draft saved';}catch(_){}}
   function draftRestore(){
     try{
       const raw=localStorage.getItem(misDraftKey());if(!raw)return;
@@ -148,21 +148,12 @@
       </div>
 
       <div class="panel tiom-sap-card" id="tm_trip_panel">
-        <div class="tiom-card-title"><div><b>TRIPS</b><span>Source already contains RL. Lead KM is automatic from Source + Destination + Route Master.</span></div><div><button class="btn secondary tiny" onclick="loadTiomWbSuggestions(true)">Load WB Rows</button><button class="btn secondary tiny" onclick="addMisRows(5)">+5</button><button class="btn secondary tiny" onclick="copyPreviousMisRow(1)">Copy Last</button><button class="btn secondary tiny" onclick="copyPreviousMisRow(5)">Copy ×5</button><button class="btn secondary tiny" onclick="copyPreviousMisRow(10)">Copy ×10</button></div></div>
-        <div class="tiom-mis-toolbar" style="margin:6px 0"><button type="button" class="btn primary tiny" id="tm_quick_mode" onclick="setMisTripMode(true)">Quick Entry</button><button type="button" class="btn secondary tiny" id="tm_detail_mode" onclick="setMisTripMode(false)">Detailed Entry</button><span class="note">Quick entry adds identical manual trips together. WB rows stay individual.</span></div>
-        <div id="tm_quick_panel" class="panel"><div class="tiom-driver-grid">
-          <label>Material<select id="tm_qmat">${opts(d.products||[],'')}</select></label>
-          <label>Source / RL<select id="tm_qsrc" onchange="quickSourceChanged()">${opts(d.sourceLocations||[],'')}</select></label>
-          <label>Machine<select id="tm_qmac" onchange="quickPeriodChanged()"><option value="">Select source first</option></select></label>
-          <label>Working period<select id="tm_qdep"><option value="">Select machine first</option></select></label>
-          <label>Destination<select id="tm_qdst">${opts(d.destinationLocations||[],'')}</select></label>
-          <label>No. of trips<input id="tm_qcount" type="number" min="1" max="80" step="1" value="1"></label>
-          <button type="button" class="btn primary small" onclick="addQuickTrips()">Add Trips</button>
-        </div><div class="note" id="tm_quick_summary"></div></div>
+        <div class="tiom-card-title"><div><b>TRIPS</b><span>Source already contains RL. Lead KM is automatic from Source + Destination + Route Master.</span></div><div><button class="btn secondary tiny" onclick="loadTiomWbSuggestions(true)">Load WB Rows</button><button class="btn secondary tiny" onclick="addMisRows(1)">+ Row</button><button class="btn secondary tiny" onclick="addMisRows(5)">+5</button><button class="btn secondary tiny" onclick="copyPreviousMisRow(1)">Copy Last</button><button class="btn secondary tiny" onclick="copyPreviousMisRow(5)">Copy ×5</button><button class="btn secondary tiny" onclick="copyPreviousMisRow(10)">Copy ×10</button></div></div>
+        <div class="tiom-mis-toolbar tiom-trip-controls"><label class="tiom-timing-toggle"><input type="checkbox" id="tm_show_times" onchange="toggleMisTripTimes(this.checked)"> Show optional trip timings</label><span class="note">WB actual weights and manual factor quantities appear together. Copy Last copies manual trips only.</span></div>
         <div id="tm_wb_state" class="tiom-wb-state"></div>
         <div id="tm_wb_linked" class="tiom-wb-linked" aria-live="polite"></div>
         <div id="tm_wb_available" class="tiom-wb-linked" aria-live="polite"></div>
-        <div class="table-wrap tiom-trip-scroll" id="tm_trip_grid"><table class="tiom-entry-table tiom-trip-table erp-trip-table"><thead><tr><th>#</th><th>WB</th><th>Material</th><th>Source / RL</th><th>Loader / Excavator</th><th>Load</th><th>Destination</th><th>Lead</th><th>Unload</th><th>Qty</th></tr></thead><tbody id="tm_trip_rows"></tbody></table></div>
+        <div class="table-wrap tiom-trip-scroll" id="tm_trip_grid"><table class="tiom-entry-table tiom-trip-table erp-trip-table"><thead><tr><th>#</th><th>WB</th><th>Material</th><th>Source / RL</th><th>Loader / Excavator</th><th class="tm-trip-time">Load</th><th>Destination</th><th>Lead</th><th class="tm-trip-time">Unload</th><th>Qty</th></tr></thead><tbody id="tm_trip_rows"></tbody></table></div><div class="tiom-mis-toolbar" id="tm_trip_totals" aria-live="polite"></div>
       </div>
 
       <div class="tiom-actionbar"><button class="btn ghost" onclick="clearMisForm()">Clear Form</button><span class="spacer"></span><button id="tm_submit" class="btn primary" onclick="saveMis(true)">Save</button><button id="tm_save_next" class="btn secondary" onclick="saveMis(true,true)">Save &amp; Next Vehicle</button><button class="btn secondary" onclick="newMisReport()">New Report</button></div>
@@ -182,7 +173,7 @@
       </details>`);
     q('tm_driver_panel')?.before(q('tm_dep_panel'));
     q('tm_dep_panel')?.before(q('tm_shift_entries'));
-    renderDeploymentRows();renderMachineHistory();renderShiftEntries();deploymentChanged();renderMisRows();setMisTripMode(T.misQuick!==false);for(let i=0;i<T.misRows;i++){updateMisQty(i);updateLead(i)}renderMisSummaryCompare(d.summaryToday||d.summary,d.summaryRange||d.summary);wireKmrCalc();
+    renderDeploymentRows();renderMachineHistory();renderShiftEntries();deploymentChanged();renderMisRows();toggleMisTripTimes(!!T.misShowTimes);for(let i=0;i<T.misRows;i++){updateMisQty(i);updateLead(i)}renderMisSummaryCompare(d.summaryToday||d.summary,d.summaryRange||d.summary);wireKmrCalc();
   }
 
   function faceRows(){const rows=[];for(let i=0;i<T.faceRows;i++)rows.push({sourceLocationId:v('tf_src_'+i),benchRl:v('tf_rl_'+i),notes:v('tf_note_'+i)});return rows}
@@ -233,7 +224,7 @@
     if(!Array.isArray(rows))return;
     T.mis.deployments=rows;
     T.depRows=Math.max(1,rows.length);
-    renderDeploymentRows(rows);renderMachineHistory();deploymentChanged();quickSourceChanged();
+    renderDeploymentRows(rows);renderMachineHistory();deploymentChanged();for(let i=0;i<T.misRows;i++)tripPeriodChanged(i);
   }
   function renderMachineHistory(){
     const rows=T.mis?.deployments||[], groups=new Map();
@@ -436,39 +427,31 @@
   function savedPeriods(source,machine){return (T.mis?.deployments||[]).filter(r=>r.deploymentId&&r.sourceLocationId===source&&r.machineId===machine)}
   function periodLabel(r){return (r.fromTime||T.mis?.shiftStart||'Shift start')+' – '+(r.toTime||T.mis?.shiftEnd||'Shift end')}
   function periodOptions(source,machine,selected){const rows=savedPeriods(source,machine);return opts(rows.map(r=>({id:r.deploymentId,label:periodLabel(r)})),rows.some(r=>r.deploymentId===selected)?selected:(rows.length===1?rows[0].deploymentId:''))}
-  window.quickSourceChanged=function(){
-    const source=v('tm_qsrc'),el=q('tm_qmac');if(!el)return;
-    const ids=new Set((T.mis?.deployments||[]).filter(r=>r.sourceLocationId===source&&r.deploymentId).map(r=>r.machineId));
-    const choices=(T.mis?.machines||[]).filter(m=>ids.has(m.id));
-    const old=el.value;el.innerHTML=opts(choices,choices.some(x=>x.id===old)?old:choices.length===1?choices[0].id:'');
-    quickPeriodChanged();
-  };
-  window.quickPeriodChanged=function(){const el=q('tm_qdep');if(el)el.innerHTML=periodOptions(v('tm_qsrc'),v('tm_qmac'),el.value)};
   window.tripPeriodChanged=function(i,clear=false){const el=q('tm_dep_'+i);if(!el)return;el.innerHTML=periodOptions(v('tm_src_'+i),v('tm_mac_'+i),clear?'':el.value);el.hidden=savedPeriods(v('tm_src_'+i),v('tm_mac_'+i)).length<=1;draftSave()};
-  function manualGroupRows(rows){const groups=new Map();for(const r of rows){
-    if(r.wbMovementKey||!r.materialId||!r.sourceLocationId||!r.machineId||!r.destinationLocationId||r.loadingTime||r.unloadingTime)continue;
-    const key=JSON.stringify([r.materialId,r.sourceLocationId,r.machineId,r.destinationLocationId,r.deploymentId||'',r.remarks||'']);
-    const g=groups.get(key)||{...r,count:0};g.count++;groups.set(key,g)
-  }return [...groups.values()]}
-  function renderQuickSummary(){const el=q('tm_quick_summary');if(!el)return;const rows=collectTripRows();const filled=rows.filter(r=>r.wbMovementKey||r.materialId||r.sourceLocationId||r.machineId||r.destinationLocationId||r.loadingTime||r.unloadingTime);const groups=manualGroupRows(filled);
-    el.innerHTML='<b>'+filled.length+' / 80 trip rows</b> · '+filled.filter(r=>r.wbMovementKey).length+' WB · '+filled.filter(r=>!r.wbMovementKey).length+' manual'+(groups.length?'<div class="table-wrap"><table class="tiom-entry-table"><thead><tr><th>Material</th><th>Source</th><th>Machine</th><th>Destination</th><th>Period</th><th>Trips</th><th>MT (factor)</th></tr></thead><tbody>'+groups.map(g=>{const period=savedPeriods(g.sourceLocationId,g.machineId).find(p=>p.deploymentId===g.deploymentId),f=factorForMaterial(g.materialId);return '<tr><td>'+safe(g.materialId)+'</td><td>'+safe(g.sourceLocationId)+'</td><td>'+safe(g.machineId)+'</td><td>'+safe(g.destinationLocationId)+'</td><td>'+safe(period?periodLabel(period):'—')+'</td><td>'+g.count+'</td><td>'+(f==null?'Pending factor':n(f*g.count))+'</td></tr>'}).join('')+'</tbody></table></div>':'')+'<small>Use Detailed Entry to inspect or correct individual trips, including WB-linked trips.</small>';
-  }
-  window.setMisTripMode=function(quick){T.misQuick=!!quick;const panel=q('tm_quick_panel'),grid=q('tm_trip_grid');if(panel)panel.hidden=!quick;if(grid){grid.hidden=!!quick;grid.style.display=quick?'none':'';}if(q('tm_quick_mode'))q('tm_quick_mode').className='btn '+(quick?'primary':'secondary')+' tiny';if(q('tm_detail_mode'))q('tm_detail_mode').className='btn '+(!quick?'primary':'secondary')+' tiny';if(quick){quickSourceChanged();renderQuickSummary()}};
-  window.addQuickTrips=function(){
-    if(T.savingMis||T.loadingMis||T.loadingMisReport||(['SUBMITTED','VOID'].includes(T.misReportStatus)&&!T.misEditMode))return;
-    if(hasDirtyMachineSetup()){toast('Save pending Machine Setup before adding trips.',true);return}
-    const materialId=v('tm_qmat'),sourceLocationId=v('tm_qsrc'),machineId=v('tm_qmac'),destinationLocationId=v('tm_qdst'),deploymentId=v('tm_qdep'),count=Number(v('tm_qcount'));
-    if(!materialId||!sourceLocationId||!machineId||!destinationLocationId||!deploymentId||!Number.isInteger(count)||count<1){toast('Select material, source, machine, working period, destination and a positive whole trip count.',true);return}
-    if(!savedPeriods(sourceLocationId,machineId).some(r=>r.deploymentId===deploymentId)){toast('Working period changed. Reload Machine Setup.',true);return}
-    const rows=collectTripRows().filter(r=>r.wbMovementKey||r.materialId||r.sourceLocationId||r.machineId||r.destinationLocationId||r.loadingTime||r.unloadingTime);
-    if(rows.length+count>80){toast('Maximum 80 trips per report. '+(80-rows.length)+' spaces remaining. No trips were added.',true);return}
-    const trip={materialId,sourceLocationId,machineId,destinationLocationId,deploymentId,loadingTime:'',unloadingTime:'',wbMovementKey:''};
-    rows.push(...Array.from({length:count},()=>({...trip})));
-    T.misRows=Math.max(15,rows.length);renderMisRows(rows);renderQuickSummary();draftSave();toast(count+' manual trip(s) added.');
+  window.toggleMisTripTimes=function(show){
+    T.misShowTimes=!!show;
+    const table=q('tm_trip_grid');if(table)table.classList.toggle('tm-hide-trip-times',!show);
+    if(q('tm_show_times'))q('tm_show_times').checked=!!show;
   };
-  function renderMisRows(existing){const d=T.mis,rows=existing||[];let h='';for(let i=0;i<T.misRows;i++){const r=rows[i]||{};const machines=machinesForSource(r.sourceLocationId||'',r.machineId||'',r.loadingTime||'');const wb=r.wbMovementKey?`<span class="wb-chip" title="${safe(r.wbMovementKey)}">${safe(r.wbMovementNo||'WB')}</span>`:'<span class="manual-chip">Manual</span>';const qtxt=r.qtyMt!=null?`${r.wbMovementKey?'WB ':'Trip '}${n(r.qtyMt)}`:'Auto';h+=`<tr class="${r.wbMovementKey?'wb-linked-row':''}"><td>${i+1}<input type="hidden" id="tm_wb_${i}" value="${safe(r.wbMovementKey||'')}"><input type="hidden" id="tm_rem_${i}" value="${safe(r.remarks||'')}"></td><td>${wb}</td><td>${combo('tm_mat_'+i,d.products||[],r.materialId,`updateMisQty(${i});draftSave()`,'Material')}</td><td>${combo('tm_src_'+i,d.sourceLocations||[],r.sourceLocationId,`tripSourceChanged(${i})`,'Source')}</td><td>${combo('tm_mac_'+i,machines,r.machineId,`tripPeriodChanged(${i})`,'Source first')}<select id="tm_dep_${i}" title="Working period (required when source was revisited without loading time)" onchange="draftSave()" ${savedPeriods(r.sourceLocationId,r.machineId).length<=1?'hidden':''}>${periodOptions(r.sourceLocationId,r.machineId,r.deploymentId)}</select></td><td><input id="tm_lt_${i}" type="time" value="${safe(r.loadingTime||'')}" onchange="tripLoadTimeChanged(${i})"></td><td>${combo('tm_dst_'+i,d.destinationLocations||[],r.destinationLocationId,`updateLead(${i});draftSave()`,'Destination')}</td><td class="qty-preview" id="tm_lead_${i}" data-lead="${r.leadKm??''}">${r.leadKm!=null?n(r.leadKm,3)+' km':'—'}</td><td><input id="tm_ut_${i}" type="time" value="${safe(r.unloadingTime||'')}" onchange="draftSave()"></td><td class="qty-preview" id="tm_qty_${i}" data-qty="${r.qtyMt??''}">${qtxt}</td></tr>`}html('tm_trip_rows',h);for(let i=0;i<T.misRows;i++){updateLead(i);if(v('tm_wb_'+i)){for(const prefix of ['tm_mat_','tm_src_','tm_dst_']){const field=q(prefix+i+'_text');if(field){field.readOnly=true;field.classList.add('wb-truth-locked');field.title='Authoritative WB field — cannot edit. Change the WB master mapping if incorrect.';field.removeAttribute('list');}}}}renderQuickSummary()}
+  function tripEntryTotals(rows){
+    const out={manual:0,wb:0,manualMt:0,wbMt:0,pendingQty:0};
+    for(const r of rows){
+      if(!r.wbMovementKey&&!r.materialId&&!r.sourceLocationId&&!r.machineId&&!r.destinationLocationId&&!r.loadingTime&&!r.unloadingTime)continue;
+      const wb=!!r.wbMovementKey,qty=wb?(r.qtyMt===''||r.qtyMt==null?null:Number(r.qtyMt)):factorForMaterial(r.materialId);
+      out[wb?'wb':'manual']++;
+      if(qty==null||!Number.isFinite(Number(qty)))out.pendingQty++;
+      else out[wb?'wbMt':'manualMt']+=Number(qty);
+    }
+    return out;
+  }
+  function renderTripEntryTotals(){
+    const el=q('tm_trip_totals');if(!el)return;
+    const s=tripEntryTotals(collectTripRows());
+    el.innerHTML='<b>Total '+(s.wb+s.manual)+' trips · '+n(s.wbMt+s.manualMt,2)+' MT</b><span>WB: '+s.wb+' trips / '+n(s.wbMt,2)+' MT</span><span>Manual: '+s.manual+' trips / '+n(s.manualMt,2)+' MT</span>'+(s.pendingQty?'<span class="note">'+s.pendingQty+' row(s) without calculated quantity</span>':'');
+  }
+  function renderMisRows(existing){const d=T.mis,rows=existing||[];let h='';for(let i=0;i<T.misRows;i++){const r=rows[i]||{};const machines=machinesForSource(r.sourceLocationId||'',r.machineId||'',r.loadingTime||'');const wb=r.wbMovementKey?`<span class="wb-chip" title="${safe(r.wbMovementKey)}">${safe(r.wbMovementNo||'WB')}</span>`:'<span class="manual-chip">Manual</span>';const qtxt=r.qtyMt!=null?`${r.wbMovementKey?'WB ':'Trip '}${n(r.qtyMt)}`:'Auto';h+=`<tr class="${r.wbMovementKey?'wb-linked-row':''}"><td>${i+1}<input type="hidden" id="tm_wb_${i}" value="${safe(r.wbMovementKey||'')}"><input type="hidden" id="tm_wbno_${i}" value="${safe(r.wbMovementNo||'')}"><input type="hidden" id="tm_rem_${i}" value="${safe(r.remarks||'')}"></td><td>${wb}</td><td>${combo('tm_mat_'+i,d.products||[],r.materialId,`updateMisQty(${i});draftSave()`,'Material')}</td><td>${combo('tm_src_'+i,d.sourceLocations||[],r.sourceLocationId,`tripSourceChanged(${i})`,'Source')}</td><td>${combo('tm_mac_'+i,machines,r.machineId,`tripPeriodChanged(${i})`,'Source first')}<select id="tm_dep_${i}" title="Working period (required when source was revisited without loading time)" onchange="draftSave()" ${savedPeriods(r.sourceLocationId,r.machineId).length<=1?'hidden':''}>${periodOptions(r.sourceLocationId,r.machineId,r.deploymentId)}</select></td><td class="tm-trip-time"><input id="tm_lt_${i}" type="time" value="${safe(r.loadingTime||'')}" onchange="tripLoadTimeChanged(${i})"></td><td>${combo('tm_dst_'+i,d.destinationLocations||[],r.destinationLocationId,`updateLead(${i});draftSave()`,'Destination')}</td><td class="qty-preview" id="tm_lead_${i}" data-lead="${r.leadKm??''}">${r.leadKm!=null?n(r.leadKm,3)+' km':'—'}</td><td class="tm-trip-time"><input id="tm_ut_${i}" type="time" value="${safe(r.unloadingTime||'')}" onchange="draftSave()"></td><td class="qty-preview" id="tm_qty_${i}" data-qty="${r.qtyMt??''}">${qtxt}</td></tr>`}html('tm_trip_rows',h);for(let i=0;i<T.misRows;i++){updateLead(i);if(v('tm_wb_'+i)){for(const prefix of ['tm_mat_','tm_src_','tm_dst_']){const field=q(prefix+i+'_text');if(field){field.readOnly=true;field.classList.add('wb-truth-locked');field.title='Authoritative WB field — cannot edit. Change the WB master mapping if incorrect.';field.removeAttribute('list');}}}}for(let i=0;i<T.misRows;i++)updateMisQty(i);renderTripEntryTotals()}
 
-  window.addMisRows=function(c){setMisTripMode(false);const old=collectTripRows();T.misRows=Math.min(80,T.misRows+c);renderMisRows(old)};
+  window.addMisRows=function(c){const old=collectTripRows();T.misRows=Math.min(80,T.misRows+c);renderMisRows(old)};
   window.misVehicleChanged=function(){
     const vehicleId=v('tm_vehicle'),x=(T.mis?.vehicles||[]).find(a=>a.id===vehicleId);
     const switching=!!T.lastVehicleId&&T.lastVehicleId!==vehicleId;
@@ -499,7 +482,8 @@
     if(!id)return null;
     const p=(T.mis?.products||[]).find(x=>x.id===id);
     const txt=((p?.label||'')+' '+id).toUpperCase().replace(/[^A-Z0-9]+/g,' ').trim();
-    const factors=T.mis?.factors||[];
+    const day=T.mis?.date||v('tm_date');
+    const factors=(T.mis?.factors||[]).filter(f=>f.active!==false&&(!f.effectiveFrom||f.effectiveFrom<=day)&&(!f.effectiveTo||f.effectiveTo>=day)).sort((a,b)=>String(b.effectiveFrom||'').localeCompare(String(a.effectiveFrom||'')));
     const aliases=[['SUBGRADE',/\bSUB\s*GRADE\b/],['BOULDER',/\bBOULDERS?\b/],['ROM_LUMPS',/\bLUMPS?\b/]];
     const canonical=aliases.find(x=>x[1].test(txt));
     if(canonical){
@@ -518,11 +502,11 @@
     // A linked WB row must continue to show its actual weighed tonnage.
     if(v('tm_wb_'+i)){el.textContent=el.dataset.qty!==''&&el.dataset.qty!=null?'WB '+n(el.dataset.qty):'WB weight';return}
     const f=factorForMaterial(v('tm_mat_'+i));
-    el.textContent=f==null?'Qty pending':n(f)+' MT';
+    el.textContent=!v('tm_mat_'+i)?'—':f==null?'Qty pending':n(f,2)+' MT';
   };
   function wireDriverMeterCalc(){const ka=parseFloat(v('tm_open_kmr')),kb=parseFloat(v('tm_close_kmr')),ha=parseFloat(v('tm_open_hmr')),hb=parseFloat(v('tm_close_hmr'));if(q('tm_km_run'))q('tm_km_run').value=Number.isFinite(ka)&&Number.isFinite(kb)&&kb>=ka?(kb-ka).toFixed(2):'';if(q('tm_hmr_run'))q('tm_hmr_run').value=Number.isFinite(ha)&&Number.isFinite(hb)&&hb>=ha?(hb-ha).toFixed(2):''}
   function wireKmrCalc(){['tm_open_kmr','tm_close_kmr','tm_open_hmr','tm_close_hmr'].forEach(id=>q(id)?.addEventListener('input',()=>{q(id).dataset.autofill='0';wireDriverMeterCalc();draftSave()}));wireDriverMeterCalc()}
-  function collectTripRows(){const rows=[];for(let i=0;i<T.misRows;i++){const qty=q('tm_qty_'+i)?.dataset?.qty||'',lead=q('tm_lead_'+i)?.dataset?.lead||'';rows.push({wbMovementKey:v('tm_wb_'+i),materialId:v('tm_mat_'+i),sourceLocationId:v('tm_src_'+i),leadKm:lead,machineId:v('tm_mac_'+i),deploymentId:v('tm_dep_'+i),remarks:v('tm_rem_'+i),loadingTime:v('tm_lt_'+i),destinationLocationId:v('tm_dst_'+i),unloadingTime:v('tm_ut_'+i),qtyMt:qty})}return rows}
+  function collectTripRows(){const rows=[];for(let i=0;i<T.misRows;i++){const qty=q('tm_qty_'+i)?.dataset?.qty||'',lead=q('tm_lead_'+i)?.dataset?.lead||'';rows.push({wbMovementKey:v('tm_wb_'+i),wbMovementNo:v('tm_wbno_'+i),materialId:v('tm_mat_'+i),sourceLocationId:v('tm_src_'+i),leadKm:lead,machineId:v('tm_mac_'+i),deploymentId:v('tm_dep_'+i),remarks:v('tm_rem_'+i),loadingTime:v('tm_lt_'+i),destinationLocationId:v('tm_dst_'+i),unloadingTime:v('tm_ut_'+i),qtyMt:qty})}return rows}
   function collectMis(includeId=true){return {reportId:includeId?T.misReportId:'',date:v('tm_date'),shift:v('tm_shift'),vehicleId:v('tm_vehicle'),operatorId:v('tm_operator'),paperRef:v('tm_ref'),openingKmr:v('tm_open_kmr'),closingKmr:v('tm_close_kmr'),openingHmr:v('tm_open_hmr'),closingHmr:v('tm_close_hmr'),notes:v('tm_notes'),rows:collectTripRows()}}
   window.draftSave=draftSave;
   // Already reconciled WB movements are shown for reference, never copied
@@ -621,7 +605,6 @@
         q('tm_wb_state').textContent='More eligible WB movements exist than the 80-row limit. Use another report for remaining rows.';
       T.misRows=Math.max(15,merged.length);
       renderMisRows(merged);
-      if(incoming.length)window.setMisTripMode?.(false);
       for(let i=0;i<merged.length;i++)if(merged[i].sourceLocationId)tripSourceChanged(i);
       draftSave();
     },function(e){
@@ -629,12 +612,12 @@
     }).getTiomWbSuggestions({date,shift,vehicleId,reportId});
   };
   window.copyPreviousMisRow=function(count=1){
-    setMisTripMode(false);const rows=collectTripRows();let idx=-1;
-    for(let i=rows.length-1;i>=0;i--)if(rows[i].materialId||rows[i].machineId){idx=i;break}
-    if(idx<0){toast('Enter a source trip before copying.');return}
+    const rows=collectTripRows();let idx=-1;
+    for(let i=rows.length-1;i>=0;i--)if(!rows[i].wbMovementKey&&rows[i].materialId&&rows[i].sourceLocationId&&rows[i].machineId&&rows[i].destinationLocationId){idx=i;break}
+    if(idx<0){toast('Enter a complete manual trip before copying. WB trips cannot be duplicated.');return}
     const original=rows[idx],filled=rows.filter((x,i)=>i!==idx&&(x.wbMovementKey||x.materialId||x.sourceLocationId||x.destinationLocationId||x.machineId||x.loadingTime||x.unloadingTime));
-    const copies=Math.min(Number(count)||1,80-filled.length-1);
-    if(copies<=0){toast('Maximum 80 trips per report.');return}
+    const copies=Number(count)||1;
+    if(!Number.isInteger(copies)||copies<1||copies>80-filled.length-1){toast('Maximum 80 trips per report. '+(80-filled.length-1)+' spaces remaining; no rows copied.',true);return}
     const safeCopy={materialId:original.materialId,sourceLocationId:original.sourceLocationId,destinationLocationId:original.destinationLocationId,machineId:original.machineId,deploymentId:original.deploymentId||'',loadingTime:'',unloadingTime:'',wbMovementKey:'',qtyMt:null,leadKm:null};
     const output=[...filled,original,...Array.from({length:copies},()=>({...safeCopy}))];
     T.misRows=Math.max(15,output.length);renderMisRows(output);draftSave();
@@ -693,7 +676,7 @@
       try{localStorage.removeItem(misDraftKey())}catch(_){}
       resetMisEditState();T.misReportStatus='SUBMITTED';setMisLocked(true);
       if(q('mis_status_badge'))q('mis_status_badge').textContent='SAVED · v'+safe(result.version||expectedSavedVersion);
-      T.openReportAfterLoad=next?'':result.reportId;if(next)T.misQuick=true;
+      T.openReportAfterLoad=next?'':result.reportId;
       T.unlockAfterLoad=false;T.focusNextVehicle=!!next;
       toast(next?'Saved. Ready for the next vehicle.':(result.message||'MIS report saved.'));
       loadTiomMis(context);
@@ -720,7 +703,7 @@
       }
     }).submitTiomMisReport(payload);
   };
-  window.clearMisForm=function(){if(!confirm('Clear this driver shift form? Unsaved entries in this form will be removed.'))return;try{localStorage.removeItem(misDraftKey())}catch(_){}resetMisEditState();T.misReportId='';T.pendingMisReportId='';T.misReportStatus='';T.currentMisReport=null;T.depRows=Math.max(1,(T.mis?.deployments||[]).length);T.misRows=15;T.lastVehicleId='';T.misQuick=true;setMisContextLocked(false);renderMisDesk()};
+  window.clearMisForm=function(){if(!confirm('Clear this driver shift form? Unsaved entries in this form will be removed.'))return;try{localStorage.removeItem(misDraftKey())}catch(_){}resetMisEditState();T.misReportId='';T.pendingMisReportId='';T.misReportStatus='';T.currentMisReport=null;T.depRows=Math.max(1,(T.mis?.deployments||[]).length);T.misRows=15;T.lastVehicleId='';setMisContextLocked(false);renderMisDesk()};
   window.newMisReport=function(){if(T.savingMis||T.loadingMis||T.loadingMisReport)return;if(hasDirtyMachineSetup()){toast('Save pending Machine Setup changes before starting a new report.',true);return}if((T.misEditMode||T.misReportStatus==='DRAFT'||(!T.misReportId&&(v('tm_vehicle')||v('tm_ref')||v('tm_notes'))))&&!confirm('Start a new report? Unsaved changes in this report will be discarded.'))return;try{localStorage.removeItem(misDraftKey())}catch(_){}resetMisEditState();T.misReportId='';T.pendingMisReportId='';T.misReportStatus='';T.currentMisReport=null;T.depRows=Math.max(1,(T.mis?.deployments||[]).length);T.misRows=15;T.lastVehicleId='';setMisContextLocked(false);renderMisDesk()};
   window.loadMisReport=function(id,unlockAfter,clearLocalDraft=false){
     if(T.loadingMisReport||T.loadingMis||T.savingMis)return;
@@ -742,7 +725,7 @@
   window.viewSiblingMisReport=function(id){if(!id||id===T.misReportId)return;const i=(T.shiftEntries||[]).findIndex(r=>r.reportId===id);if(i>=0)openShiftEntry(i,false);else if(!T.misEditMode)loadMisReport(id,false);if(q('tm_report_switch'))q('tm_report_switch').value=T.misReportId};
   window.backToSavedReports=function(){resetMisEditState();T.prodTab='SAVED';tiomProdTab('SAVED')};
   function setMisLocked(locked){
-    ['tm_driver_panel','tm_trip_panel'].forEach(id=>q(id)?.querySelectorAll('input,select,button').forEach(el=>el.disabled=!!locked));
+    ['tm_driver_panel','tm_trip_panel'].forEach(id=>q(id)?.querySelectorAll('input,select,button').forEach(el=>el.disabled=el.id==='tm_show_times'?false:!!locked));
     if(q('tm_save_next'))q('tm_save_next').disabled=!!locked||T.misEditMode;
     if(q('tm_submit')){q('tm_submit').disabled=!!locked;q('tm_submit').textContent='Save'}
     if(locked&&q('tm_draft_state'))q('tm_draft_state').textContent=T.misReportStatus==='VOID'?'VOID report is permanently read-only.':'Saved report is read-only. Use Edit (Key) for an authorized correction.';
@@ -755,7 +738,7 @@
     if(q('tm_open_kmr'))q('tm_open_kmr').value=r.openingKmr??'';if(q('tm_close_kmr'))q('tm_close_kmr').value=r.closingKmr??'';
     if(q('tm_open_hmr'))q('tm_open_hmr').value=r.openingHmr??'';if(q('tm_close_hmr'))q('tm_close_hmr').value=r.closingHmr??'';
     if(q('tm_notes'))q('tm_notes').value=r.notes||'';
-    T.misRows=Math.max(15,Math.min(80,(r.rows||[]).length||15));renderMisRows(r.rows||[]);if(!local)setMisTripMode(false);wireKmrCalc();wireDriverMeterCalc();
+    T.misRows=Math.max(15,Math.min(80,(r.rows||[]).length||15));renderMisRows(r.rows||[]);wireKmrCalc();wireDriverMeterCalc();
     if(q('tm_wb_linked'))q('tm_wb_linked').innerHTML='';
     if(q('tm_wb_available'))q('tm_wb_available').innerHTML='';
     setMisContextLocked(!!T.misEditMode);
