@@ -243,3 +243,11 @@
 /* TIOM same-screen transfer and saved entry register */
 #tm_machine_history{margin:6px 0 8px}#tm_machine_history summary{cursor:pointer;padding:5px 0;color:#164e63}#tm_machine_history td:nth-child(2){white-space:normal;line-height:1.6}
 #tm_shift_entries .table-wrap{max-height:320px;overflow:auto}#tm_shift_entries th{position:sticky;top:0;z-index:2}#tm_shift_entries #tm_shift_search{width:min(300px,100%);min-height:30px}#tm_shift_entries td:last-child{white-space:nowrap}#tm_dep_panel .tiom-deploy-table td:first-child button{display:block;margin:3px auto 0;padding:2px 5px;min-width:0;font-size:12px}
+
+/* Single trip grid: hide only the two optional timing cells, retain their values. */
+#tm_trip_grid.tm-hide-trip-times .tm-trip-time{display:none!important}
+#tm_trip_grid.tm-hide-trip-times .erp-trip-table{min-width:930px!important}
+#tm_trip_panel .tiom-timing-toggle{display:flex;align-items:center;gap:6px;min-width:0;font-size:11px}
+#tm_trip_panel .tiom-timing-toggle input{height:auto;width:auto;min-height:0}
+#tm_trip_totals{justify-content:flex-start;align-items:center;margin-top:5px;gap:14px;font-size:11px}
+#tm_trip_totals b{font-size:12px}
