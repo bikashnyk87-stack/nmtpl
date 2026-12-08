@@ -62,7 +62,7 @@
 
   function tiomDraftUser(){return NMTPLNet.safeUser(S.boot?.user?.loginId||S.boot?.user?.name||'anonymous')}
   function misDraftKey(){return `NMTPL_TIOM_DRAFT:${tiomDraftUser()}:MIS:${T.mis?.date||v('tm_date')||S.boot.today}:${T.mis?.shift||v('tm_shift')||S.boot.shift}`}
-  function draftSave(){if(T.misEditMode||T.misReportStatus==='SUBMITTED'||T.misReportStatus==='VOID')return;if(T.misReportId){if(q('tm_draft_state'))q('tm_draft_state').textContent='Unsaved report changes — Save Draft or Submit.';return}try{localStorage.setItem(misDraftKey(),JSON.stringify(collectMis(false)));const x=q('tm_draft_state');if(x)x.textContent='Local draft saved';}catch(_){}}
+  function draftSave(){if(T.misEditMode||T.misReportStatus==='SUBMITTED'||T.misReportStatus==='VOID')return;if(T.misReportId){if(q('tm_draft_state'))q('tm_draft_state').textContent='Unsaved report changes — use Save.';return}try{localStorage.setItem(misDraftKey(),JSON.stringify(collectMis(false)));const x=q('tm_draft_state');if(x)x.textContent='Local draft saved';}catch(_){}}
   function draftRestore(){
     try{
       const raw=localStorage.getItem(misDraftKey());if(!raw)return;
@@ -92,7 +92,7 @@
       restoreMisSelectors(previous);
       if(hasDirtyMachineSetup()){toast('Save pending Machine Setup changes before changing date or shift.',true);return}
       if(T.misReportId&&!['SUBMITTED','VOID'].includes(T.misReportStatus)){
-        if(!confirm('Leave this saved draft? Save Draft first if you have changed it. Continue without saving?'))return;
+        if(!confirm('Leave this existing draft? Use Save first if you want to keep changes. Continue without saving?'))return;
       }else if(!T.misReportId&&(v('tm_vehicle')||v('tm_ref')||v('tm_notes')||collectTripRows().some(r=>r.materialId||r.sourceLocationId||r.machineId||r.destinationLocationId||r.wbMovementKey||r.loadingTime||r.unloadingTime))){
         draftSave(); // Preserve the unsaved new report under the OLD date/shift.
       }
@@ -114,6 +114,7 @@
       if(q('tm_shift_hours'))q('tm_shift_hours').textContent=(d.shiftStart||'')+' – '+(d.shiftEnd||'');
       if(q('tm_draft_state'))q('tm_draft_state').textContent='';
       if(T.openReportAfterLoad){const id=T.openReportAfterLoad,unlock=T.unlockAfterLoad;T.openReportAfterLoad='';T.unlockAfterLoad=false;loadMisReport(id,unlock)}
+      else if(T.focusNextVehicle){T.focusNextVehicle=false;q('tm_vehicle_text')?.focus();q('tm_driver_panel')?.scrollIntoView({block:'nearest'})}
       else draftRestore();
     },function(e){
       T.loadingMis=false;if(q('tiom_mis_body')!==body)return;body.inert=false;setMisContextLocked(false);
@@ -154,7 +155,7 @@
         <div class="table-wrap tiom-trip-scroll"><table class="tiom-entry-table tiom-trip-table erp-trip-table"><thead><tr><th>#</th><th>WB</th><th>Material</th><th>Source / RL</th><th>Loader / Excavator</th><th>Load</th><th>Destination</th><th>Lead</th><th>Unload</th><th>Qty</th></tr></thead><tbody id="tm_trip_rows"></tbody></table></div>
       </div>
 
-      <div class="tiom-actionbar"><button class="btn ghost" onclick="clearMisForm()">Clear Form</button><span class="spacer"></span><button id="tm_save_draft" class="btn secondary" onclick="saveMis(false)">Save Draft</button><button id="tm_submit" class="btn primary" onclick="saveMis(true)">Submit Shift Report</button><button class="btn secondary" onclick="newMisReport()">New Report</button></div>
+      <div class="tiom-actionbar"><button class="btn ghost" onclick="clearMisForm()">Clear Form</button><span class="spacer"></span><button id="tm_submit" class="btn primary" onclick="saveMis(true)">Save</button><button id="tm_save_next" class="btn secondary" onclick="saveMis(true,true)">Save &amp; Next Vehicle</button><button class="btn secondary" onclick="newMisReport()">New Report</button></div>
 
       <div class="panel tiom-sap-card" id="tm_shift_entries"></div>
       <details open id="tm_dep_panel" class="panel tiom-sap-card tiom-deployment-card">
@@ -257,16 +258,17 @@
   function renderShiftEntries(){
     const d=T.mis;if(!d)return;
     const reports=(d.reports||[]).filter(r=>r.date===d.date&&r.shift===d.shift);
+    const canVoid=typeof S!=='undefined'&&!!S.boot?.user?.isManagement;
     const body=reports.map((r,i)=>{
       const vehicle=(d.vehicles||[]).find(x=>x.id===r.vehicleId)?.label||r.vehicleId;
       const driver=(d.operators||[]).find(x=>x.id===r.operatorId)?.label||r.operatorId||'—';
-      const status=safe(r.status),search=safe([vehicle,driver,r.paperRef,r.status].join(' ').toLowerCase());
+      const status=safe(r.status),displayStatus=r.status==='SUBMITTED'?'SAVED':r.status==='DRAFT'?'LEGACY DRAFT':status,search=safe([vehicle,driver,r.paperRef,r.status,displayStatus].join(' ').toLowerCase());
       const action=r.status==='VOID'?'View':r.status==='SUBMITTED'?'Edit (Key)':'Edit';
-      return '<tr data-status="'+status+'" data-search="'+search+'"><td>'+safe(vehicle)+'</td><td>'+safe(driver)+'</td><td>'+safe(r.paperRef||'—')+'</td><td>'+n(r.tripCount||0)+'</td><td>'+n(r.totalQtyMt||0)+'</td><td>'+status+' · v'+safe(r.version||1)+'</td><td><button class="btn secondary tiny" type="button" onclick="openShiftEntry('+i+',false)">View</button> '+(r.status==='VOID'?'':'<button class="btn primary tiny" type="button" onclick="openShiftEntry('+i+',true)">'+action+'</button>')+'</td></tr>';
+      return '<tr data-status="'+status+'" data-search="'+search+'"><td>'+safe(vehicle)+'</td><td>'+safe(driver)+'</td><td>'+safe(r.paperRef||'—')+'</td><td>'+n(r.tripCount||0)+'</td><td>'+n(r.totalQtyMt||0)+'</td><td>'+displayStatus+' · v'+safe(r.version||1)+'</td><td><button class="btn secondary tiny" type="button" onclick="openShiftEntry('+i+',false)">View</button> '+(r.status==='VOID'?'':'<button class="btn primary tiny" type="button" onclick="openShiftEntry('+i+',true)">'+action+'</button>')+(r.status==='DRAFT'?'<button class="btn danger tiny" type="button" onclick="removeShiftEntry('+i+')">Delete</button>':r.status==='SUBMITTED'&&canVoid?'<button class="btn danger tiny" type="button" onclick="removeShiftEntry('+i+')">Void</button>':'')+'</td></tr>';
     }).join('');
     T.shiftEntries=reports;
     const submitted=reports.filter(r=>r.status==='SUBMITTED').length,drafts=reports.filter(r=>r.status==='DRAFT').length;
-    html('tm_shift_entries','<div class="tiom-card-title"><div><b>SAVED SHIFT ENTRIES · '+reports.length+'</b><span>'+safe(d.date)+' · Shift '+safe(d.shift)+' · '+submitted+' submitted · '+drafts+' drafts</span></div><div class="report-buttons"><button class="btn primary tiny" onclick="newMisReport();document.getElementById(&quot;tm_driver_panel&quot;)?.scrollIntoView({block:&quot;nearest&quot;})">+ New Report</button></div></div><div class="tiom-mis-toolbar"><input id="tm_shift_search" placeholder="Search truck / driver / ref" oninput="filterShiftEntries()"><select id="tm_shift_status" onchange="filterShiftEntries()"><option value="">All statuses</option><option value="DRAFT">Draft</option><option value="SUBMITTED">Submitted</option><option value="VOID">Void</option></select></div><div class="table-wrap"><table class="tiom-entry-table"><thead><tr><th>Vehicle</th><th>Driver</th><th>Ref</th><th>Trips</th><th>MT</th><th>Status</th><th>Action</th></tr></thead><tbody id="tm_shift_entry_rows">'+(body||'<tr><td colspan="7">No entries saved for this shift.</td></tr>')+'</tbody></table></div>');
+    html('tm_shift_entries','<div class="tiom-card-title"><div><b>SAVED SHIFT ENTRIES · '+reports.length+'</b><span>'+safe(d.date)+' · Shift '+safe(d.shift)+' · '+submitted+' saved · '+drafts+' existing drafts</span></div><div class="report-buttons"><button class="btn primary tiny" onclick="newMisReport();document.getElementById(&quot;tm_driver_panel&quot;)?.scrollIntoView({block:&quot;nearest&quot;})">+ New Report</button></div></div><div class="tiom-mis-toolbar"><input id="tm_shift_search" placeholder="Search truck / driver / ref" oninput="filterShiftEntries()"><select id="tm_shift_status" onchange="filterShiftEntries()"><option value="">All statuses</option><option value="DRAFT">Existing drafts</option><option value="SUBMITTED">Saved</option><option value="VOID">Void</option></select></div><div class="table-wrap"><table class="tiom-entry-table"><thead><tr><th>Vehicle</th><th>Driver</th><th>Ref</th><th>Trips</th><th>MT</th><th>Status</th><th>Action</th></tr></thead><tbody id="tm_shift_entry_rows">'+(body||'<tr><td colspan="7">No entries saved for this shift.</td></tr>')+'</tbody></table></div>');
   }
   window.filterShiftEntries=function(){const term=v('tm_shift_search').trim().toLowerCase(),status=v('tm_shift_status');q('tm_shift_entry_rows')?.querySelectorAll('tr[data-search]').forEach(r=>{r.hidden=!r.dataset.search.includes(term)||(status&&r.dataset.status!==status)})};
   window.openShiftEntry=function(i,edit){
@@ -277,6 +279,25 @@
     }
     loadMisReport(r.reportId,!!edit,true);
     q('tm_driver_panel')?.scrollIntoView({block:'nearest'});
+  };
+
+  window.removeShiftEntry=function(i){
+    const report=T.shiftEntries?.[i];if(!report||report.status==='VOID'||T.savingMis||T.loadingMis||T.loadingMisReport||T.misEditMode)return;
+    if(report.status==='SUBMITTED'&&!S.boot.user.isManagement)return;
+    if(hasDirtyMachineSetup()){toast('Save pending Machine Setup changes first.',true);return}
+    if(!confirm(report.status==='DRAFT'?'Delete this existing draft?':'Mark this saved report VOID? The historical record will be retained.'))return;
+    const reason=report.status==='DRAFT'?'':prompt('Enter reason for VOID:','');
+    if(report.status==='SUBMITTED'&&(!reason||reason.trim().length<5)){toast('Enter a clear VOID reason.',true);return}
+    const context={date:T.mis.date,shift:T.mis.shift},body=q('tiom_mis_body');
+    // Preserve unsaved new entry; do not reload away from unrelated saved-draft edits.
+    if(T.misReportId&&T.misReportId!==report.reportId&&T.misReportStatus==='DRAFT'){toast('Save or close the current existing draft first.',true);return}
+    if(!T.misReportId)draftSave();
+    T.loadingMisReport=true;setMisContextLocked(true);if(body)body.inert=true;
+    appRun(function(result){
+      T.loadingMisReport=false;if(q('tiom_mis_body')!==body)return;if(body)body.inert=false;
+      T.openReportAfterLoad=T.misReportId===report.reportId?'':T.misReportId;T.unlockAfterLoad=false;
+      toast(result.message);loadTiomMis(context);
+    },function(e){T.loadingMisReport=false;if(q('tiom_mis_body')!==body)return;if(body)body.inert=false;setMisContextLocked(false);toast(e.message,true)}).removeTiomMisReport({reportId:report.reportId,reason:reason||''});
   };
 
   function deploymentMachineIds(sourceId){const ids=new Set();for(const r of (T.mis?.deployments||[]))if(r.sourceLocationId===sourceId&&r.machineId)ids.add(r.machineId);for(const r of deploymentRows())if(r.sourceLocationId===sourceId&&r.machineId)ids.add(r.machineId);return ids}
@@ -484,9 +505,9 @@
     const shown=available.slice(0,30);
     const note=T.misReportStatus==='SUBMITTED'
       ?'Read only — unlock Edit (Key), verify the trip and destination, then use Load WB Rows.'
-      :'Use Load WB Rows to add these confirmed movements. Do not duplicate an existing manual trip.';
+      :'WB pending linkage only. Use Load WB Rows to add confirmed movements; manual trip completion cannot be inferred.';
     panel.innerHTML='<div class="tiom-wb-linked-title"><b>'+available.length+
-      ' confirmed WB movement(s) not yet linked to this driver report</b><span>'+
+      ' confirmed WB movement(s) not linked to a saved MIS report for this vehicle</b><span>'+
       safe(note)+'</span></div><div class="table-wrap"><table class="tiom-entry-table"><thead>'+
       '<tr><th>WB No</th><th>Material</th><th>Source</th><th>Destination</th><th>Net MT</th><th>Mapping</th></tr></thead><tbody>'+
       shown.map(w=>'<tr><td>'+safe(w.movementNo||'—')+'</td><td>'+safe(w.materialLabel||w.materialRaw||'—')+
@@ -582,7 +603,7 @@
     var el=document.createElement('div');el.id='mis_edit_banner';el.className='panel tiom-sap-card';
     el.innerHTML='<div class="tiom-card-title"><div><b>AUTHORIZED CORRECTION MODE</b><span>Submitted report · version '+safe(T.currentMisReport.version||1)+' → '+safe(Number(T.currentMisReport.version||1)+1)+'</span></div><button class="btn secondary tiny" onclick="cancelMisEdit()">Cancel Edit</button></div><div class="tiom-help"><b>Reason:</b> '+safe(T.misEditReason)+' · The original submitted version remains in the audit trail.</div>';
     if(q('tm_driver_panel'))q('tm_driver_panel').before(el);
-    if(q('tm_save_draft'))q('tm_save_draft').disabled=true;
+    if(q('tm_save_next'))q('tm_save_next').disabled=true;
     if(q('tm_submit')){q('tm_submit').disabled=false;q('tm_submit').textContent='Save Corrected Version'}
     if(q('tm_draft_state'))q('tm_draft_state').textContent='Correction mode — changes are audit logged.';
   }
@@ -596,12 +617,18 @@
   function misSaveButtonsBusy(busy){
     T.savingMis=!!busy;
     setMisContextLocked(!!busy||T.misEditMode);
-    if(q('tm_save_draft'))q('tm_save_draft').disabled=!!busy||T.misEditMode;
+    if(q('tm_save_next'))q('tm_save_next').disabled=!!busy||T.misEditMode;
     if(q('tm_submit'))q('tm_submit').disabled=!!busy;
     if(q('tm_draft_state'))q('tm_draft_state').textContent=busy?'Saving; checking server confirmation…':'';
   }
-  window.saveMis=function(submit){
-    if(T.savingMis)return;
+  window.saveMis=function(submit=true,next=false){
+    if(T.savingMis||T.loadingMis||T.loadingMisReport)return;
+    if(['SUBMITTED','VOID'].includes(T.misReportStatus)&&!T.misEditMode){toast('Use Edit (Key) to correct a saved report.',true);return}
+    if(hasDirtyMachineSetup()){toast('Save pending Machine Setup changes first.',true);return}
+    // Regular MIS saves always use the validated production submission path.
+    // The legacy draft endpoint remains available for older clients and historical drafts.
+    submit=true;
+    if(T.misEditMode)next=false;
     const payload=collectMis(true),wasCorrection=!!T.misEditMode;
     if(!payload.reportId){
       if(!T.pendingMisReportId)T.pendingMisReportId=tiomNewMisReportId();
@@ -611,41 +638,43 @@
     if(wasCorrection){
       payload.editKey=T.misEditKey;payload.editReason=T.misEditReason;
     }
+    const expectedSavedVersion=Number(payload.expectedVersion||0)+1;
+    const context={date:payload.date,shift:payload.shift};
+    const body=q('tiom_mis_body');
+    const active=()=>q('tiom_mis_body')===body;
+    const finishSaved=result=>{
+      misSaveButtonsBusy(false);
+      if(!active())return;
+      T.pendingMisReportId='';T.misReportId=result.reportId;
+      try{localStorage.removeItem(misDraftKey())}catch(_){}
+      resetMisEditState();T.misReportStatus='SUBMITTED';setMisLocked(true);
+      if(q('mis_status_badge'))q('mis_status_badge').textContent='SAVED · v'+safe(result.version||expectedSavedVersion);
+      T.openReportAfterLoad=next?'':result.reportId;
+      T.unlockAfterLoad=false;T.focusNextVehicle=!!next;
+      toast(next?'Saved. Ready for the next vehicle.':(result.message||'MIS report saved.'));
+      loadTiomMis(context);
+    };
     misSaveButtonsBusy(true);
-    const method=submit?'submitTiomMisReport':'saveTiomMisDraft';
-    appRun(function(result){
-      misSaveButtonsBusy(false);
-      T.pendingMisReportId='';
-      T.misReportId=result.reportId;
-      toast(result.message);
-      if(wasCorrection){
-        resetMisEditState();
-        T.openReportAfterLoad=result.reportId;
-        loadTiomMis();
-      }else{
-        try{localStorage.removeItem(misDraftKey())}catch(_){}
-        loadTiomMis();
-      }
-    },function(error){
-      misSaveButtonsBusy(false);
+    appRun(finishSaved,function(error){
+      if(!active()){T.savingMis=false;return}
       if(error.code==='CLIENT_TIMEOUT'||error.status===0){
-        // Recheck the *same* ID before suggesting a retry; the first request
-        // may have finished committing after the browser stopped waiting.
+        // Keep the same UUID and require the expected committed version/status.
+        // Merely finding an older draft or submitted version is not confirmation.
         if(q('tm_draft_state'))q('tm_draft_state').textContent='Server response delayed; verifying saved report…';
+        const uncertain=()=>{
+          misSaveButtonsBusy(false);
+          if(!active())return;
+          if(q('tm_draft_state'))q('tm_draft_state').textContent='Save not confirmed. Check Saved Shift Entries before retrying.';
+          toast('Save not confirmed. Current entry retained; check the saved version before retrying.',true);
+        };
         appRun(function(saved){
-          T.misReportId=saved.reportId;
-          T.pendingMisReportId='';
-          toast('Save confirmed in Saved Reports ('+safe(saved.status)+', v'+(saved.version||1)+').');
-          if(wasCorrection)resetMisEditState();
-          T.openReportAfterLoad=saved.reportId;loadTiomMis();
-        },function(){
-          if(q('tm_draft_state'))q('tm_draft_state').textContent='Save not confirmed. Check Saved Shift Entries before attempting another submission.';
-          toast('The save may have completed. Check Saved Shift Entries by vehicle. Your current entry has been preserved.',true);
-        }).getTiomMisReport({reportId:payload.reportId});
+          if(saved.reportId===payload.reportId&&saved.date===payload.date&&saved.shift===payload.shift&&saved.vehicleId===payload.vehicleId&&saved.status==='SUBMITTED'&&Number(saved.version)===expectedSavedVersion)finishSaved(saved);
+          else uncertain();
+        },uncertain).getTiomMisReport({reportId:payload.reportId});
       }else{
-        toast(error.message,true);
+        misSaveButtonsBusy(false);toast(error.message,true);
       }
-    })[method](payload);
+    }).submitTiomMisReport(payload);
   };
   window.clearMisForm=function(){if(!confirm('Clear this driver shift form? Unsaved entries in this form will be removed.'))return;try{localStorage.removeItem(misDraftKey())}catch(_){}resetMisEditState();T.misReportId='';T.pendingMisReportId='';T.misReportStatus='';T.currentMisReport=null;T.depRows=Math.max(1,(T.mis?.deployments||[]).length);T.misRows=15;T.lastVehicleId='';setMisContextLocked(false);renderMisDesk()};
   window.newMisReport=function(){if(T.savingMis||T.loadingMis||T.loadingMisReport)return;if(hasDirtyMachineSetup()){toast('Save pending Machine Setup changes before starting a new report.',true);return}if((T.misEditMode||T.misReportStatus==='DRAFT'||(!T.misReportId&&(v('tm_vehicle')||v('tm_ref')||v('tm_notes'))))&&!confirm('Start a new report? Unsaved changes in this report will be discarded.'))return;try{localStorage.removeItem(misDraftKey())}catch(_){}resetMisEditState();T.misReportId='';T.pendingMisReportId='';T.misReportStatus='';T.currentMisReport=null;T.depRows=Math.max(1,(T.mis?.deployments||[]).length);T.misRows=15;T.lastVehicleId='';setMisContextLocked(false);renderMisDesk()};
@@ -670,9 +699,9 @@
   window.backToSavedReports=function(){resetMisEditState();T.prodTab='SAVED';tiomProdTab('SAVED')};
   function setMisLocked(locked){
     ['tm_driver_panel','tm_trip_panel'].forEach(id=>q(id)?.querySelectorAll('input,select,button').forEach(el=>el.disabled=!!locked));
-    if(q('tm_save_draft'))q('tm_save_draft').disabled=!!locked;
-    if(q('tm_submit')){q('tm_submit').disabled=!!locked;q('tm_submit').textContent='Submit Shift Report'}
-    if(locked&&q('tm_draft_state'))q('tm_draft_state').textContent=T.misReportStatus==='VOID'?'VOID report is permanently read-only.':'Submitted report is read-only. Use Edit (Key) for an authorized correction.';
+    if(q('tm_save_next'))q('tm_save_next').disabled=!!locked||T.misEditMode;
+    if(q('tm_submit')){q('tm_submit').disabled=!!locked;q('tm_submit').textContent='Save'}
+    if(locked&&q('tm_draft_state'))q('tm_draft_state').textContent=T.misReportStatus==='VOID'?'VOID report is permanently read-only.':'Saved report is read-only. Use Edit (Key) for an authorized correction.';
   }
   function fillMisForm(r,local){
     if(!r)return;
