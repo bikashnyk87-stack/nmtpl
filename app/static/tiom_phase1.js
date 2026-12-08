@@ -621,7 +621,7 @@
         q('tm_wb_state').textContent='More eligible WB movements exist than the 80-row limit. Use another report for remaining rows.';
       T.misRows=Math.max(15,merged.length);
       renderMisRows(merged);
-      if(incoming.length)setMisTripMode(false);
+      if(incoming.length)window.setMisTripMode?.(false);
       for(let i=0;i<merged.length;i++)if(merged[i].sourceLocationId)tripSourceChanged(i);
       draftSave();
     },function(e){
