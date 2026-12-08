@@ -271,6 +271,7 @@
   window.filterShiftEntries=function(){const term=v('tm_shift_search').trim().toLowerCase(),status=v('tm_shift_status');q('tm_shift_entry_rows')?.querySelectorAll('tr[data-search]').forEach(r=>{r.hidden=!r.dataset.search.includes(term)||(status&&r.dataset.status!==status)})};
   window.openShiftEntry=function(i,edit){
     const r=T.shiftEntries?.[i];if(!r||T.savingMis||T.loadingMis||T.loadingMisReport)return;
+    if(typeof hasDirtyMachineSetup==='function'&&hasDirtyMachineSetup()){toast('Save pending Machine Setup changes before switching reports.',true);return}
     if(T.misEditMode||(!['SUBMITTED','VOID'].includes(T.misReportStatus)&&(v('tm_vehicle')||collectTripRows().some(r=>r.materialId||r.sourceLocationId||r.destinationLocationId||r.machineId||r.wbMovementKey||r.loadingTime||r.unloadingTime)))){
       if(!confirm('Switch report? Unsaved changes in the current report will be discarded. Save first if needed.'))return;
     }
@@ -647,7 +648,7 @@
     })[method](payload);
   };
   window.clearMisForm=function(){if(!confirm('Clear this driver shift form? Unsaved entries in this form will be removed.'))return;try{localStorage.removeItem(misDraftKey())}catch(_){}resetMisEditState();T.misReportId='';T.pendingMisReportId='';T.misReportStatus='';T.currentMisReport=null;T.depRows=Math.max(1,(T.mis?.deployments||[]).length);T.misRows=15;T.lastVehicleId='';setMisContextLocked(false);renderMisDesk()};
-  window.newMisReport=function(){resetMisEditState();T.misReportId='';T.pendingMisReportId='';T.misReportStatus='';T.currentMisReport=null;T.depRows=Math.max(1,(T.mis?.deployments||[]).length);T.misRows=15;T.lastVehicleId='';setMisContextLocked(false);renderMisDesk()};
+  window.newMisReport=function(){if(T.savingMis||T.loadingMis||T.loadingMisReport)return;if(hasDirtyMachineSetup()){toast('Save pending Machine Setup changes before starting a new report.',true);return}if((T.misEditMode||T.misReportStatus==='DRAFT'||(!T.misReportId&&(v('tm_vehicle')||v('tm_ref')||v('tm_notes'))))&&!confirm('Start a new report? Unsaved changes in this report will be discarded.'))return;try{localStorage.removeItem(misDraftKey())}catch(_){}resetMisEditState();T.misReportId='';T.pendingMisReportId='';T.misReportStatus='';T.currentMisReport=null;T.depRows=Math.max(1,(T.mis?.deployments||[]).length);T.misRows=15;T.lastVehicleId='';setMisContextLocked(false);renderMisDesk()};
   window.loadMisReport=function(id,unlockAfter,clearLocalDraft=false){
     if(T.loadingMisReport||T.loadingMis||T.savingMis)return;
     T.loadingMisReport=true;setMisContextLocked(true);const body=q('tiom_mis_body');if(body)body.inert=true;
@@ -665,7 +666,7 @@
     el.innerHTML='<div class="tiom-card-title"><div><b>VIEWING SAVED TRIPPER REPORT</b><span>'+safe(r.date)+' · Shift '+safe(r.shift)+' · version '+safe(r.version||1)+'</span>'+corrected+'</div><div class="report-buttons">'+editButton+'<button class="btn secondary tiny" onclick="document.getElementById(&quot;tm_shift_entries&quot;)?.scrollIntoView({block:&quot;nearest&quot;})">↑ Saved Shift Entries</button><button class="btn primary tiny" onclick="newMisReport()">New Report</button></div></div><div class="tiom-driver-grid"><label>Select another Tripper / Report<select id="tm_report_switch" onchange="viewSiblingMisReport(this.value)">'+options+'</select></label><label>Current status<input readonly value="'+safe(r.status)+' · v'+safe(r.version||1)+'"></label></div>';
     if(q('tm_driver_panel'))q('tm_driver_panel').before(el);
   }
-  window.viewSiblingMisReport=function(id){if(id&&id!==T.misReportId)loadMisReport(id,false)};
+  window.viewSiblingMisReport=function(id){if(!id||id===T.misReportId)return;const i=(T.shiftEntries||[]).findIndex(r=>r.reportId===id);if(i>=0)openShiftEntry(i,false);else if(!T.misEditMode)loadMisReport(id,false);if(q('tm_report_switch'))q('tm_report_switch').value=T.misReportId};
   window.backToSavedReports=function(){resetMisEditState();T.prodTab='SAVED';tiomProdTab('SAVED')};
   function setMisLocked(locked){
     ['tm_driver_panel','tm_trip_panel'].forEach(id=>q(id)?.querySelectorAll('input,select,button').forEach(el=>el.disabled=!!locked));
