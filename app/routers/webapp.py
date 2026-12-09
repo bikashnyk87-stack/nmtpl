@@ -2192,10 +2192,10 @@ def hsd_desk(db,user):
 def save_hsd_receipt(db,user,p):
     require(user,'HSD')
     day,sh,now=operating_context(); require(user,shift=sh); open_shift(db,day,sh)
+    lock_site_hsd(db)
     request_id=str(p.get('requestId') or '').strip()
     old=db.scalar(select(HsdPurchaseLot).where(HsdPurchaseLot.request_id==request_id)) if request_id else None
     if old:return {'ok':True,'message':'Receipt already saved.','lotId':old.lot_id}
-    lock_site_hsd(db)
     tanker=site_stock_account(db)
     try: litres=Decimal(str(p.get('litres'))); rate=Decimal(str(p.get('ratePerL')))
     except Exception: raise HTTPException(422,'Enter valid litres and â‚¹/L.')
@@ -2213,6 +2213,7 @@ def save_hsd_receipt(db,user,p):
 def save_hsd_issue(db,user,p):
     require(user,'HSD')
     day,sh,now=operating_context(); require(user,shift=sh); open_shift(db,day,sh)
+    lock_site_hsd(db)
     request_id=str(p.get('requestId') or '').strip()
     old=db.scalar(select(HsdIssue).where(HsdIssue.request_id==request_id)) if request_id else None
     if old:return {'ok':True,'message':'Issue already saved.','issueId':old.issue_id,'amount':float(old.amount)}
@@ -5805,9 +5806,9 @@ def _tiom_hsd_reset_opening(db,user,p,day,sh,tanker):
 def save_tiom_hsd_receipt(db,user,p):
     require(user,'HSD'); p=p or {}; day,sh,_=_tiom_context(db,user,p); request_id=str(p.get('requestId') or '').strip()
     if not request_id: request_id='tiom-hsd-r-'+uuid4().hex
+    lock_site_hsd(db)
     old=db.scalar(select(HsdPurchaseLot).where(HsdPurchaseLot.request_id==request_id))
     if old:return {'ok':True,'message':'Receipt already saved.','lotId':old.lot_id}
-    lock_site_hsd(db)
     tanker=site_stock_account(db)
     receipt_type=str(p.get('receiptType') or 'RECEIPT').upper()
     if receipt_type=='RESET': return _tiom_hsd_reset_opening(db,user,p,day,sh,tanker)
@@ -5815,7 +5816,8 @@ def save_tiom_hsd_receipt(db,user,p):
     try: litres=Decimal(str(p.get('litres'))); rate=Decimal(str(p.get('ratePerL') or 0)); discount=Decimal(str(p.get('discountPerL') or 0))
     except: raise HTTPException(422,'Enter valid HSD quantity/rate/discount.')
     if receipt_type not in {'OPENING','RECEIPT'}: raise HTTPException(422,'Receipt type must be Opening or Receipt.')
-    if litres<=0: raise HTTPException(422,'HSD quantity must be greater than zero.')
+    if not all(x.is_finite() for x in (litres,rate,discount)) or litres<=0: raise HTTPException(422,'Enter finite positive HSD quantity and valid rate/discount.')
+    if rate<0: raise HTTPException(422,'Rate/L cannot be negative.')
     if receipt_type=='RECEIPT' and rate<=0: raise HTTPException(422,'Rate/L must be greater than zero for a receipt.')
     if discount<0 or discount>rate: raise HTTPException(422,'Discount/L cannot be negative or above rate.')
     supplier=short(str(p.get('supplier') or ('OPENING STOCK' if receipt_type=='OPENING' else '')).strip())
@@ -5824,6 +5826,7 @@ def save_tiom_hsd_receipt(db,user,p):
     event=datetime.combine(day,dtime.min,TZ) if receipt_type=='OPENING' else _tiom_hsd_event_time(db,day,sh,p.get('time'))
     cutoff=_tiom_hsd_reset_cutoff(db,tanker.tanker_id)
     if cutoff and aware(event)<aware(cutoff): raise HTTPException(409,'Old HSD period is closed by opening reset.')
+    if receipt_type=='OPENING' and sh!='A': raise HTTPException(422,'Select Shift A for the opening balance.')
     if cutoff and receipt_type=='OPENING':
         if day!=aware(cutoff).astimezone(TZ).date(): raise HTTPException(422,'Use the original cutover date for the new opening balance.')
         existing=db.scalar(select(HsdPurchaseLot.lot_id).join(TiomHsdReceiptDetail,TiomHsdReceiptDetail.lot_id==HsdPurchaseLot.lot_id).where(HsdPurchaseLot.received_at>=cutoff,TiomHsdReceiptDetail.receipt_type=='OPENING').limit(1))
@@ -5838,6 +5841,7 @@ def save_tiom_hsd_receipt(db,user,p):
 
 def save_tiom_hsd_issue(db,user,p):
     require(user,'HSD'); p=p or {}; day,sh,_=_tiom_context(db,user,p); request_id=str(p.get('requestId') or '').strip() or ('tiom-hsd-i-'+uuid4().hex)
+    lock_site_hsd(db)
     old=db.scalar(select(HsdIssue).where(HsdIssue.request_id==request_id))
     if old:return {'ok':True,'message':'HSD filling already saved.','issueId':old.issue_id}
     tanker=active_resource(db,HsdTanker,str(p.get('tankerId') or '').strip()); machine=active_resource(db,Equipment,str(p.get('machineId') or '').strip())
@@ -5907,7 +5911,7 @@ def save_tiom_hsd_stock_check(db,user,p):
     tanker=site_stock_account(db)
     try: physical=Decimal(str(p.get('physicalLitres')))
     except Exception: raise HTTPException(422,'Enter valid physical / dip stock litres.')
-    if physical<0: raise HTTPException(422,'Physical / dip stock cannot be negative.')
+    if not physical.is_finite() or physical<0: raise HTTPException(422,'Physical / dip stock must be finite and nonnegative.')
     event=_tiom_hsd_event_time(db,day,sh,p.get('time'))
     _tiom_hsd_lock_tanker(db,tanker.tanker_id)
     book=_tiom_hsd_book_balance(db,tanker.tanker_id,event)
