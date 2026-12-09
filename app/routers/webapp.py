@@ -5829,8 +5829,11 @@ def save_tiom_hsd_receipt(db,user,p):
     cutoff=_tiom_hsd_reset_cutoff(db,tanker.tanker_id)
     if cutoff and aware(event)<aware(cutoff): raise HTTPException(409,'Old HSD period is closed by opening reset.')
     if cutoff and receipt_type=='OPENING':
+        if day!=aware(cutoff).astimezone(TZ).date(): raise HTTPException(422,'Use the original cutover date for the new opening balance.')
         existing=db.scalar(select(HsdPurchaseLot.lot_id).join(TiomHsdReceiptDetail,TiomHsdReceiptDetail.lot_id==HsdPurchaseLot.lot_id).where(HsdPurchaseLot.tanker_id==tanker.tanker_id,HsdPurchaseLot.received_at>=cutoff,TiomHsdReceiptDetail.receipt_type=='OPENING').limit(1))
         if existing: raise HTTPException(409,'New opening balance already recorded. Use ordinary receipt for purchases.')
+        if db.scalar(select(HsdIssue.issue_id).where(HsdIssue.tanker_id==tanker.tanker_id,HsdIssue.issued_at>=cutoff).limit(1)):
+            raise HTTPException(409,'Filling already exists after reset. Reconcile before setting opening balance.')
     lot=HsdPurchaseLot(lot_id=str(uuid4()),tanker_id=tanker.tanker_id,received_at=event,supplier=supplier,invoice_no=short(str(p.get('invoiceNo') or '')) or None,pump_location=short(str(p.get('pumpLocation') or '')) or None,litres_received=litres,litres_remaining=litres,rate_per_l=rate,amount=gross,request_id=request_id)
     db.add(lot); db.flush(); db.add(TiomHsdReceiptDetail(lot_id=lot.lot_id,operating_date=day,shift=sh,receipt_type=receipt_type,discount_per_l=discount,net_amount=net,remarks=short(str(p.get('remarks') or '')),entered_by=user.login_id,entered_at=now_local()))
     audit(db,user,'TIOM_HSD_RECEIPT','hsd_purchase_lot',lot.lot_id,{'date':str(day),'type':receipt_type,'litres':str(litres),'rate':str(rate),'discount':str(discount),'net':str(net)})
@@ -5909,6 +5912,7 @@ def save_tiom_hsd_stock_check(db,user,p):
     except Exception: raise HTTPException(422,'Enter valid physical / dip stock litres.')
     if physical<0: raise HTTPException(422,'Physical / dip stock cannot be negative.')
     event=_tiom_hsd_event_time(db,day,sh,p.get('time'))
+    _tiom_hsd_lock_tanker(db,tanker.tanker_id)
     book=_tiom_hsd_book_balance(db,tanker.tanker_id,event)
     variance=physical-book
     existing=db.scalar(select(TiomHsdStockCheck).where(
