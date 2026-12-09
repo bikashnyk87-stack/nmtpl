@@ -34,7 +34,7 @@ from app.models import (Person, Equipment, Location, Product, ShiftMaster, Shift
                         VehicleAlias, LocationAlias, MaterialAlias, MasterOption, WbHeaderAlias)
 from app.services.time_context import now_local, operating_context, TZ, week_monday
 from app.services.shift_rotation import resolve_rotation_shift
-from app.services.hsd_fifo import apply_fifo_issue
+from app.services.hsd_fifo import apply_fifo_issue, SITE_STOCK_ID, lock_site_hsd, site_stock_account, site_hsd_cutoff
 from app.services.reconcile import auto_reconcile
 from app.site_auth import has_permission
 from app.services.wb_mapping import (
@@ -2163,7 +2163,7 @@ def hsd_desk(db,user):
     require(user,'HSD')
     day,sh,now=operating_context(); require(user,shift=sh)
     tankers=list(db.scalars(select(HsdTanker).where(HsdTanker.active).order_by(HsdTanker.tanker_id)))
-    stock={t.tanker_id: db.scalar(select(func.coalesce(func.sum(HsdPurchaseLot.litres_remaining),0)).where(HsdPurchaseLot.tanker_id==t.tanker_id)) for t in tankers}
+    site_stock=db.scalar(select(func.coalesce(func.sum(HsdPurchaseLot.litres_remaining),0))) or Decimal('0')
     p_att,e_att,crew,dep=_active_shift_maps(db,day,sh)
     eq={e.machine_id:e for e in db.scalars(select(Equipment).where(Equipment.active))}
     loc={l.location_id:l for l in db.scalars(select(Location).where(Location.active))}
@@ -2179,8 +2179,8 @@ def hsd_desk(db,user):
                          'meterType':'KMR' if e.group=='TRANSPORT' else 'HMR'})
     lots=list(db.scalars(select(HsdPurchaseLot).order_by(HsdPurchaseLot.received_at.desc()).limit(20)))
     issues=list(db.scalars(select(HsdIssue).order_by(HsdIssue.issued_at.desc()).limit(30)))
-    return {'date':day,'shift':sh,'time':now.strftime('%H:%M:%S'),
-            'tankers':[{'id':t.tanker_id,'vehicleNo':t.vehicle_no or '','capacity':float(t.capacity_l),'stock':float(stock[t.tanker_id] or 0)} for t in tankers],
+    return {'date':day,'shift':sh,'time':now.strftime('%H:%M:%S'),'siteStock':float(site_stock),
+            'tankers':[{'id':t.tanker_id,'vehicleNo':t.vehicle_no or '','capacity':float(t.capacity_l),'stock':float(site_stock),'stockScope':'SITE'} for t in tankers],
             'machines':machines,
             'receipts':[{'lotId':x.lot_id,'tanker':x.tanker_id,'time':time_text(x.received_at),'supplier':x.supplier,'invoice':x.invoice_no or '',
                          'litres':float(x.litres_received),'remaining':float(x.litres_remaining),'rate':float(x.rate_per_l),'amount':float(x.amount)} for x in lots],
@@ -2195,8 +2195,8 @@ def save_hsd_receipt(db,user,p):
     request_id=str(p.get('requestId') or '').strip()
     old=db.scalar(select(HsdPurchaseLot).where(HsdPurchaseLot.request_id==request_id)) if request_id else None
     if old:return {'ok':True,'message':'Receipt already saved.','lotId':old.lot_id}
-    tanker=active_resource(db,HsdTanker,str(p.get('tankerId') or '').strip())
-    _tiom_hsd_lock_tanker(db,tanker.tanker_id)
+    lock_site_hsd(db)
+    tanker=site_stock_account(db)
     try: litres=Decimal(str(p.get('litres'))); rate=Decimal(str(p.get('ratePerL')))
     except Exception: raise HTTPException(422,'Enter valid litres and â‚¹/L.')
     if litres<=0 or rate<=0: raise HTTPException(422,'Litres and â‚¹/L must be positive.')
@@ -2269,7 +2269,7 @@ def masters_desk(db,user):
         'routes':[{'id':r.route_id,'name':r.route_name,'sourceLocationId':r.source_location_id,'destinationLocationId':r.destination_location_id,'routeMode':r.route_mode,'leadBasis':r.lead_basis or 'BENCH_RL','fixedLeadKm':float(r.fixed_lead_km) if r.fixed_lead_km is not None else None,'materialScope':r.material_scope or '','via':r.via_text or '','leadEntries':db.scalar(select(func.count()).select_from(TiomLeadDistance).where(TiomLeadDistance.source_location_id==r.source_location_id,TiomLeadDistance.destination_location_id==r.destination_location_id,TiomLeadDistance.route_mode==r.route_mode,TiomLeadDistance.active.is_(True))) or 0,'active':r.active} for r in db.scalars(select(TiomRouteMaster).order_by(TiomRouteMaster.route_name,TiomRouteMaster.route_id))],
         'leadDistances':[{'id':r.lead_id,'routeId':_tiom_route_key(r.source_location_id,r.destination_location_id,r.route_mode),'sourceLocationId':r.source_location_id,'benchRl':r.bench_rl_m,'destinationLocationId':r.destination_location_id,'routeMode':r.route_mode,'leadKm':float(r.lead_km),'materialScope':r.material_scope or '','active':r.active} for r in db.scalars(select(TiomLeadDistance).order_by(TiomLeadDistance.source_location_id,TiomLeadDistance.destination_location_id,TiomLeadDistance.bench_rl_m,TiomLeadDistance.route_mode))],
         'drillSets':[{'id':r.drill_set_id,'name':r.drill_set_name,'drillMachineId':r.drill_machine_id,'compressorMachineId':r.compressor_machine_id,'notes':r.notes or '','active':r.active} for r in db.scalars(select(TiomDrillSet).order_by(TiomDrillSet.drill_set_name,TiomDrillSet.drill_set_id))],
-        'tankers':[{'id':r.tanker_id,'vehicleNo':r.vehicle_no or '','capacity':float(r.capacity_l),'active':r.active} for r in db.scalars(select(HsdTanker).order_by(HsdTanker.tanker_id))]
+        'tankers':[{'id':r.tanker_id,'vehicleNo':r.vehicle_no or '','capacity':float(r.capacity_l),'active':r.active} for r in db.scalars(select(HsdTanker).where(HsdTanker.tanker_id!=SITE_STOCK_ID).order_by(HsdTanker.tanker_id))]
     }
 
 
@@ -2478,7 +2478,7 @@ def save_master_record(db,user,p):
         obj.vehicle_required=flag(r.get('vehicleRequired',False)); obj.active=flag(r.get('active',True))
     elif table=='TANKER':
         key=short(r.get('id','')).strip()
-        if not key: raise HTTPException(422,'Tanker ID required.')
+        if not key or key.upper()==SITE_STOCK_ID: raise HTTPException(422,'Valid physical tanker ID required; site stock account is reserved.')
         obj=db.get(HsdTanker,key) or HsdTanker(tanker_id=key,capacity_l=Decimal('0'))
         obj.vehicle_no=short(r.get('vehicleNo','')) or None
         try: obj.capacity_l=Decimal(str(r.get('capacity') or 0))
@@ -5693,11 +5693,12 @@ def _tiom_hsd_category(e):
 
 
 def _tiom_hsd_book_balance(db,tanker_id,before):
+    # Stock is site-wide; tanker ID is retained for legacy callers.
     receipts=db.scalar(select(func.coalesce(func.sum(HsdPurchaseLot.litres_received),0)).where(
-        HsdPurchaseLot.tanker_id==tanker_id,HsdPurchaseLot.received_at<=before
+        HsdPurchaseLot.received_at<=before
     )) or Decimal('0')
     issues=db.scalar(select(func.coalesce(func.sum(HsdIssue.litres),0)).where(
-        HsdIssue.tanker_id==tanker_id,HsdIssue.issued_at<=before
+        HsdIssue.issued_at<=before
     )) or Decimal('0')
     return Decimal(receipts)-Decimal(issues)
 
@@ -5749,13 +5750,11 @@ def tiom_hsd_previous_meter_info(db,user,p):
 
 
 def _tiom_hsd_lock_tanker(db,tanker_id):
-    return db.scalar(select(HsdTanker).where(HsdTanker.tanker_id==tanker_id).with_for_update())
+    lock_site_hsd(db)
 
 
 def _tiom_hsd_reset_cutoff(db,tanker_id):
-    return db.scalar(select(func.max(HsdPurchaseLot.received_at)).join(
-        TiomHsdReceiptDetail,TiomHsdReceiptDetail.lot_id==HsdPurchaseLot.lot_id
-    ).where(HsdPurchaseLot.tanker_id==tanker_id,TiomHsdReceiptDetail.receipt_type=='RESET'))
+    return site_hsd_cutoff(db)
 
 
 def _tiom_hsd_reset_opening(db,user,p,day,sh,tanker):
@@ -5773,15 +5772,11 @@ def _tiom_hsd_reset_opening(db,user,p,day,sh,tanker):
     # Serialize reset against the normal receipt and issue paths.
     _tiom_hsd_lock_tanker(db,tanker.tanker_id)
     if _tiom_hsd_reset_cutoff(db,tanker.tanker_id):
-        raise HTTPException(409,'Opening reset was already recorded for this tanker.')
-    lots=list(db.scalars(select(HsdPurchaseLot).where(
-        HsdPurchaseLot.tanker_id==tanker.tanker_id
-    ).with_for_update()))
+        raise HTTPException(409,'Opening reset was already recorded for the site.')
+    lots=list(db.scalars(select(HsdPurchaseLot).with_for_update()))
     if any(aware(l.received_at)>=event for l in lots) or db.scalar(select(HsdIssue.issue_id).where(
-        HsdIssue.tanker_id==tanker.tanker_id,
         HsdIssue.issued_at>=event
     ).limit(1)) or db.scalar(select(TiomHsdStockCheck.check_id).where(
-        TiomHsdStockCheck.tanker_id==tanker.tanker_id,
         TiomHsdStockCheck.checked_at>=event
     ).limit(1)):
         raise HTTPException(409,'Transactions or physical checks exist on/after the cutover. Reconcile them first; nothing reset.')
@@ -5802,7 +5797,7 @@ def _tiom_hsd_reset_opening(db,user,p,day,sh,tanker):
         receipt_type='RESET',discount_per_l=Decimal('0'),net_amount=Decimal('0'),
         remarks=short(reason),entered_by=user.login_id,entered_at=now_local()))
     audit(db,user,'TIOM_HSD_OPENING_RESET','hsd_purchase_lot',lot.lot_id,
-        {'tanker':tanker.tanker_id,'date':str(day),'before':str(remaining),'after':'0',
+        {'scope':'TIOM_SITE','date':str(day),'before':str(remaining),'after':'0',
          'reason':reason,'oldLots':before})
     return {'ok':True,'message':'Old balance cleared. Enter the verified new Opening Balance / Stock.','lotId':lot.lot_id,'clearedLitres':float(remaining)}
 
@@ -5812,7 +5807,8 @@ def save_tiom_hsd_receipt(db,user,p):
     if not request_id: request_id='tiom-hsd-r-'+uuid4().hex
     old=db.scalar(select(HsdPurchaseLot).where(HsdPurchaseLot.request_id==request_id))
     if old:return {'ok':True,'message':'Receipt already saved.','lotId':old.lot_id}
-    tanker=active_resource(db,HsdTanker,str(p.get('tankerId') or '').strip())
+    lock_site_hsd(db)
+    tanker=site_stock_account(db)
     receipt_type=str(p.get('receiptType') or 'RECEIPT').upper()
     if receipt_type=='RESET': return _tiom_hsd_reset_opening(db,user,p,day,sh,tanker)
     _tiom_hsd_lock_tanker(db,tanker.tanker_id)
@@ -5825,14 +5821,14 @@ def save_tiom_hsd_receipt(db,user,p):
     supplier=short(str(p.get('supplier') or ('OPENING STOCK' if receipt_type=='OPENING' else '')).strip())
     if not supplier: raise HTTPException(422,'Supplier is required.')
     gross=(litres*rate).quantize(Decimal('0.01')); net=(litres*(rate-discount)).quantize(Decimal('0.01'))
-    event=_tiom_hsd_event_time(db,day,sh,p.get('time'))
+    event=datetime.combine(day,dtime.min,TZ) if receipt_type=='OPENING' else _tiom_hsd_event_time(db,day,sh,p.get('time'))
     cutoff=_tiom_hsd_reset_cutoff(db,tanker.tanker_id)
     if cutoff and aware(event)<aware(cutoff): raise HTTPException(409,'Old HSD period is closed by opening reset.')
     if cutoff and receipt_type=='OPENING':
         if day!=aware(cutoff).astimezone(TZ).date(): raise HTTPException(422,'Use the original cutover date for the new opening balance.')
-        existing=db.scalar(select(HsdPurchaseLot.lot_id).join(TiomHsdReceiptDetail,TiomHsdReceiptDetail.lot_id==HsdPurchaseLot.lot_id).where(HsdPurchaseLot.tanker_id==tanker.tanker_id,HsdPurchaseLot.received_at>=cutoff,TiomHsdReceiptDetail.receipt_type=='OPENING').limit(1))
+        existing=db.scalar(select(HsdPurchaseLot.lot_id).join(TiomHsdReceiptDetail,TiomHsdReceiptDetail.lot_id==HsdPurchaseLot.lot_id).where(HsdPurchaseLot.received_at>=cutoff,TiomHsdReceiptDetail.receipt_type=='OPENING').limit(1))
         if existing: raise HTTPException(409,'New opening balance already recorded. Use ordinary receipt for purchases.')
-        if db.scalar(select(HsdIssue.issue_id).where(HsdIssue.tanker_id==tanker.tanker_id,HsdIssue.issued_at>=cutoff).limit(1)):
+        if db.scalar(select(HsdIssue.issue_id).where(HsdIssue.issued_at>=cutoff).limit(1)):
             raise HTTPException(409,'Filling already exists after reset. Reconcile before setting opening balance.')
     lot=HsdPurchaseLot(lot_id=str(uuid4()),tanker_id=tanker.tanker_id,received_at=event,supplier=supplier,invoice_no=short(str(p.get('invoiceNo') or '')) or None,pump_location=short(str(p.get('pumpLocation') or '')) or None,litres_received=litres,litres_remaining=litres,rate_per_l=rate,amount=gross,request_id=request_id)
     db.add(lot); db.flush(); db.add(TiomHsdReceiptDetail(lot_id=lot.lot_id,operating_date=day,shift=sh,receipt_type=receipt_type,discount_per_l=discount,net_amount=net,remarks=short(str(p.get('remarks') or '')),entered_by=user.login_id,entered_at=now_local()))
@@ -5907,7 +5903,8 @@ def save_tiom_hsd_issue_batch(db,user,p):
 
 def save_tiom_hsd_stock_check(db,user,p):
     require(user,'HSD'); p=p or {}; day,sh,definition=_tiom_context(db,user,p)
-    tanker=active_resource(db,HsdTanker,str(p.get('tankerId') or '').strip())
+    lock_site_hsd(db)
+    tanker=site_stock_account(db)
     try: physical=Decimal(str(p.get('physicalLitres')))
     except Exception: raise HTTPException(422,'Enter valid physical / dip stock litres.')
     if physical<0: raise HTTPException(422,'Physical / dip stock cannot be negative.')
@@ -6016,7 +6013,11 @@ def _tiom_hsd_report(db,day,from_day=None,to_day=None):
 
     total=sum((Decimal(i.litres) for i in issues),Decimal('0'))
     light=sum((Decimal(i.litres) for i in issues if eq.get(i.machine_id) and _tiom_hsd_category(eq[i.machine_id])=='LIGHT VEHICLES'),Decimal('0'))
-    return {'date':str(day),'fromDate':str(from_day),'toDate':str(to_day),'rows':rows_out,'procurement':procurement,
+    tanker_usage={}
+    for i in issues:
+        v=tanker_usage.setdefault(i.tanker_id,{'tankerId':i.tanker_id,'litres':0.0,'fillings':0})
+        v['litres']+=float(i.litres);v['fillings']+=1
+    return {'date':str(day),'fromDate':str(from_day),'toDate':str(to_day),'rows':rows_out,'procurement':procurement,'tankerUsage':list(tanker_usage.values()),
             'totalHsd':float(total),'minesTotalHsd':float(total-light),'lightVehicleHsd':float(light)}
 
 def tiom_drilling_desk(db,user,p):
@@ -6137,7 +6138,7 @@ def tiom_hsd_desk(db,user,p):
     if report_to < report_from: raise HTTPException(422,'Report To date cannot be before From date.')
     tankers=list(db.scalars(select(HsdTanker).where(HsdTanker.active).order_by(HsdTanker.tanker_id)))
     equipment=list(db.scalars(select(Equipment).where(Equipment.active).order_by(Equipment.machine_id)))
-    stock={t.tanker_id:db.scalar(select(func.coalesce(func.sum(HsdPurchaseLot.litres_remaining),0)).where(HsdPurchaseLot.tanker_id==t.tanker_id)) for t in tankers}
+    site_stock=db.scalar(select(func.coalesce(func.sum(HsdPurchaseLot.litres_remaining),0))) or Decimal('0')
 
     # Prefill Previous HMR/KMR from the last saved HSD issue before the selected
     # shift context. Exact row time is rechecked again on save.
@@ -6165,7 +6166,7 @@ def tiom_hsd_desk(db,user,p):
     received=sum((Decimal(x.litres_received) for x in day_lots if not day_details.get(x.lot_id) or day_details[x.lot_id].receipt_type not in {'OPENING','RESET'}),Decimal('0'))
     issued_day=db.scalar(select(func.coalesce(func.sum(HsdIssue.litres),0)).where(HsdIssue.operating_date==day)) or Decimal('0')
     issued_shift=db.scalar(select(func.coalesce(func.sum(HsdIssue.litres),0)).where(HsdIssue.operating_date==day,HsdIssue.shift==sh)) or Decimal('0')
-    available_now=sum((Decimal(stock[t.tanker_id] or 0) for t in tankers),Decimal('0'))
+    available_now=Decimal(site_stock)
     closing_book=opening_book+opening_set+received-Decimal(issued_day)
 
     recent=list(db.scalars(select(HsdIssue).where(
@@ -6179,9 +6180,10 @@ def tiom_hsd_desk(db,user,p):
     ))} if recent else {}
 
     return {'date':str(day),'shift':sh,'reportFrom':str(report_from),'reportTo':str(report_to),
-            'tankers':[{'id':t.tanker_id,'label':f'{t.tanker_id}'+(f' · {t.vehicle_no}' if t.vehicle_no else ''),'stock':float(stock[t.tanker_id] or 0)} for t in tankers],
+            'tankers':[{'id':t.tanker_id,'label':f'{t.tanker_id}'+(f' · {t.vehicle_no}' if t.vehicle_no else '')} for t in tankers],
             'equipment':[{'id':e.machine_id,'label':_tiom_asset_label(e),'category':_tiom_hsd_category(e),'meterType':_tiom_meter_type(e),'previousMeter':prev.get(e.machine_id)} for e in equipment],
             'entrySummary':{'openingBook':float(opening_book),'resetAdjustment':float(reset_adjustment),'openingSet':float(opening_set),'received':float(received),'issuedDay':float(issued_day),'issuedShift':float(issued_shift),'closingBook':float(closing_book),'availableNow':float(available_now)},
+            'siteStockCheck':next(({'checkId':x.check_id,'time':time_text(x.checked_at),'bookLitres':float(x.book_litres),'physicalLitres':float(x.physical_litres),'varianceLitres':float(x.variance_litres),'remarks':x.remarks or ''} for x in stock_checks.values() if x.tanker_id==SITE_STOCK_ID),None),
             'stockChecks':[{'checkId':x.check_id,'tankerId':x.tanker_id,'time':time_text(x.checked_at),'bookLitres':float(x.book_litres),'physicalLitres':float(x.physical_litres),'varianceLitres':float(x.variance_litres),'remarks':x.remarks or '','enteredBy':x.entered_by} for x in stock_checks.values()],
             'recentIssues':[{'issueId':x.issue_id,'time':time_text(x.issued_at),'machineId':x.machine_id,'tankerId':x.tanker_id,'litres':float(x.litres),'meterType':x.meter_type or '','meter':float(x.meter_reading) if x.meter_reading is not None else None,'previousMeter':float(recent_details[x.issue_id].previous_meter_reading) if x.issue_id in recent_details and recent_details[x.issue_id].previous_meter_reading is not None else None,'enteredBy':recent_details[x.issue_id].entered_by if x.issue_id in recent_details else ''} for x in recent],
             'managementRecipients':_tiom_management_recipients(db),
