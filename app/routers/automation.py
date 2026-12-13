@@ -14,6 +14,7 @@ from sqlalchemy import select
 from fastapi import APIRouter, Header, HTTPException
 
 from app.db import SessionLocal
+from app.services.memory_control import heavy_operation
 from app.services.volvo_client import VolvoClient, VolvoError, credential
 from app.services.volvo_store import collect as collect_volvo
 from app.services.volvo_control import collection_enabled
@@ -131,6 +132,7 @@ def _gmail_config(worker):
     return cfg
 
 
+@heavy_operation
 def gmail_once():
     _prepare_gmail_token()
     from scripts import wb_gmail_worker as worker
@@ -177,6 +179,7 @@ def gmail_once():
     logger.info("WB Gmail cloud poll complete messages=%s counts=%s", len(results), counts)
     return {"ok": True, "state": "RUNNING", "messages_seen": len(results), "counts": counts}
 
+@heavy_operation
 def despatch_gmail_once():
     """Separate dispatch importer; does not affect the WB Gmail process."""
     from app.services.tiom_despatch_mail import gmail_scan
@@ -215,6 +218,7 @@ def _volvo_credentials() -> tuple[str, str]:
     return username, password
 
 
+@heavy_operation
 def volvo_once():
     with SessionLocal() as status_db:
         if not collection_enabled(status_db):
