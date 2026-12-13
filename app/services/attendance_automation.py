@@ -11,6 +11,7 @@ from pathlib import Path
 from sqlalchemy import select
 
 from app.db import SessionLocal
+from app.services.memory_control import heavy_operation
 from app.models import (
     AuditLog, LoadTrip, PersonAttendance, ShiftCrew, ShiftDeployment, ShiftMaster
 )
@@ -180,6 +181,7 @@ def auto_close_shift(db, day, shift, *, actor="SYSTEM_AUTO_CLOSE", now=None, for
     }
 
 
+@heavy_operation
 def run_overdue_cycle():
     cfg = load_config()
     if not cfg.get("attendance_auto_close_enabled", True):

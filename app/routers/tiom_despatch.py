@@ -10,6 +10,9 @@ from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation
 from email.utils import parseaddr
 from io import BytesIO, StringIO
+from tempfile import TemporaryFile
+from starlette.background import BackgroundTask
+from app.services.memory_control import run_heavy, file_chunks
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -1770,6 +1773,10 @@ def export_report(report_type: str, request: Request,
                   db: Session = Depends(get_db)):
     """Original client workbook layouts; cumulative data starts from month day 1."""
     _user(request, db)
+    return run_heavy(_export_report, report_type, from_date, to_date, db)
+
+
+def _export_report(report_type, from_date, to_date, db):
     if report_type not in {"trip", "transporter", "material", "destination", "despatch"}:
         raise HTTPException(404, "Unknown report")
     if to_date < from_date or (to_date - from_date).days > 370:
@@ -1786,11 +1793,16 @@ def export_report(report_type: str, request: Request,
     ).all()
     read_ms = (perf_counter() - started) * 1000
     from app.services.tiom_despatch_client_reports import build_client_workbook
+    buffer = TemporaryFile(mode="w+b")
     try:
         records = _report_verified_amns(db, records)
-        buffer, summary = build_client_workbook(report_type, records, from_date, to_date)
+        buffer, summary = build_client_workbook(report_type, records, from_date, to_date, output=buffer)
     except ValueError as exc:
+        buffer.close()
         raise HTTPException(409, str(exc)) from exc
+    except BaseException:
+        buffer.close()
+        raise
     build_ms = (perf_counter() - started) * 1000 - read_ms
     # Keep the five customer-facing filenames recognizable from their
     # approved source workbooks; the selected reporting month updates itself.
@@ -1803,11 +1815,14 @@ def export_report(report_type: str, request: Request,
         "despatch": f"Despatch Report {to_date:%b-%Y}.xlsx",
     }
     filename = names[report_type]
-    # BytesIO's default iterator is line based, which fragments compressed ZIP
-    # workbooks into many tiny chunks. Send predictable 256KiB chunks instead.
-    size = buffer.getbuffer().nbytes
+    # Keep compressed workbook bytes off the Python heap and close the
+    # temporary file after the response.
+    buffer.seek(0, 2)
+    size = buffer.tell()
+    buffer.seek(0)
     return StreamingResponse(
-        iter(lambda: buffer.read(256 * 1024), b""),
+        file_chunks(buffer),
+        background=BackgroundTask(buffer.close),
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": f'attachment; filename="{filename}"',
                  "Content-Length": str(size),
