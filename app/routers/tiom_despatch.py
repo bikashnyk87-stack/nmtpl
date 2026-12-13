@@ -12,7 +12,7 @@ from email.utils import parseaddr
 from io import BytesIO, StringIO
 from tempfile import TemporaryFile
 from starlette.background import BackgroundTask
-from app.services.memory_control import heavy_operation, file_chunks
+from app.services.memory_control import run_heavy, file_chunks
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -1767,13 +1767,16 @@ def export_check(report_type: str, request: Request,
 
 
 @router.get("/export/{report_type}")
-@heavy_operation
 def export_report(report_type: str, request: Request,
                   from_date: date = date(2026, 10, 1),
                   to_date: date = date(2026, 10, 31),
                   db: Session = Depends(get_db)):
     """Original client workbook layouts; cumulative data starts from month day 1."""
     _user(request, db)
+    return run_heavy(_export_report, report_type, from_date, to_date, db)
+
+
+def _export_report(report_type, from_date, to_date, db):
     if report_type not in {"trip", "transporter", "material", "destination", "despatch"}:
         raise HTTPException(404, "Unknown report")
     if to_date < from_date or (to_date - from_date).days > 370:
