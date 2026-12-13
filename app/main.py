@@ -24,6 +24,7 @@ from app.maintenance_models import create_maintenance_tables
 from app.services.site_context import seed_default_sites_and_shifts
 from app.services.tiom_shift_alignment import align_tiom_shifts, resolve_oct11_five_wb_reviews, EXCEPTIONS as WB_FIVE_EXCEPTIONS, DAY as WB_FIVE_DAY
 from app.services.cloud_sync import init_sync_source
+from app.services.memory_control import run_heavy, log_memory
 from app.services.tiom_reference_seed import seed_tiom_temp_reference_data
 from app.services.tiom_location_erp import ensure_location_master_schema, ensure_location_master_roles, ensure_tiom_route_master_schema, ensure_tiom_routes_from_history
 
@@ -509,7 +510,7 @@ async def lifespan(app):
     async def _repair_despatch_nov_source():
         try:
             from app.services.tiom_despatch_nov_source_repair import repair_nov_despatch_fields
-            result = await asyncio.to_thread(repair_nov_despatch_fields)
+            result = await asyncio.to_thread(run_heavy, repair_nov_despatch_fields)
             print("TIOM_DESPATCH_NOV_REPAIR_OK=" +
                   json.dumps(result,sort_keys=True),flush=True)
         except Exception as exc:
@@ -525,7 +526,7 @@ async def lifespan(app):
         await asyncio.sleep(10)
         try:
             from app.services.tiom_wb_confirmed_revalidation import repair_22nov_a_confirmed_from_gmail
-            result = await asyncio.to_thread(repair_22nov_a_confirmed_from_gmail)
+            result = await asyncio.to_thread(run_heavy, repair_22nov_a_confirmed_from_gmail)
             print("TIOM_22NOV_A_SOURCE_REVALIDATION=" +
                   json.dumps(result, sort_keys=True, default=str), flush=True)
         except Exception as exc:
@@ -543,7 +544,7 @@ async def lifespan(app):
         try:
             from app.services.tiom_wb_internal_audit import collect_wb_audit
             result = await asyncio.to_thread(
-                collect_wb_audit, engine,
+                run_heavy, collect_wb_audit, engine,
                 date.fromisoformat(audit_from), date.fromisoformat(audit_to))
             rows = result.pop("rows")
             print("TIOM_WB_INTERNAL_AUDIT_BEGIN=" +
@@ -573,7 +574,7 @@ async def lifespan(app):
         try:
             from app.services.tiom_wb_source_audit import run_source_audit
             result = await asyncio.to_thread(
-                run_source_audit, engine, date.fromisoformat(start),
+                run_heavy, run_source_audit, engine, date.fromisoformat(start),
                 date.fromisoformat(end), lambda line: print(line, flush=True))
             print("TIOM_WB_SOURCE_AUDIT_DONE="+json.dumps(result,default=str),flush=True)
         except Exception as exc:
@@ -587,9 +588,18 @@ async def lifespan(app):
     wb_revalidation_task = asyncio.create_task(
         _revalidate_confirmed_22nov_a(), name="tiom-wb-22nov-a-source-revalidation"
     )
+    async def _memory_monitor():
+        while True:
+            log_memory("service", "periodic")
+            await asyncio.sleep(60)
+
+    memory_task = asyncio.create_task(_memory_monitor(), name="tiom-memory-monitor")
     try:
         yield
     finally:
+        memory_task.cancel()
+        with suppress(asyncio.CancelledError):
+            await memory_task
         historical_despatch_task.cancel()
         attendance_task.cancel()
         cloud_automation_task.cancel()
