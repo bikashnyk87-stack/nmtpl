@@ -5,7 +5,7 @@ from functools import wraps
 from pathlib import Path
 from time import monotonic
 
-logger = logging.getLogger("nmtpl.memory")
+logger = logging.getLogger("uvicorn.error").getChild("memory")
 _heavy_lock = threading.RLock()
 
 
