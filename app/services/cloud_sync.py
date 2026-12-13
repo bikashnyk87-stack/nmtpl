@@ -10,6 +10,7 @@ from uuid import uuid4
 
 from sqlalchemy import inspect, text
 from sqlalchemy.orm import Session
+from app.services.memory_control import TimedInspector
 
 logger = logging.getLogger("nmtpl.sync")
 
@@ -48,6 +49,7 @@ SYNC_TABLES = (
 )
 
 _NAME_RE = re.compile(r"^[a-z_][a-z0-9_]*$")
+_schema_cache = TimedInspector(inspect)
 
 
 def source_enabled() -> bool:
@@ -241,16 +243,19 @@ def latest_change_id(db: Session) -> int:
 def snapshot_manifest(db: Session) -> dict:
     """Return a point-in-time watermark plus FK-safe table order for bootstrap."""
     bind = db.get_bind()
-    inspector = inspect(bind)
-    existing = [name for name in SYNC_TABLES if inspector.has_table(name)]
-    existing_set = set(existing)
+    def inspect_manifest(inspector):
+        existing = [name for name in SYNC_TABLES if inspector.has_table(name)]
+        existing_set = set(existing)
+        dependencies = {name: set() for name in existing}
+        for table_name in existing:
+            for fk in inspector.get_foreign_keys(table_name):
+                parent = fk.get("referred_table")
+                if parent in existing_set and parent != table_name:
+                    dependencies[table_name].add(parent)
+        return existing, dependencies
 
-    dependencies: dict[str, set[str]] = {name: set() for name in existing}
-    for table_name in existing:
-        for fk in inspector.get_foreign_keys(table_name):
-            parent = fk.get("referred_table")
-            if parent in existing_set and parent != table_name:
-                dependencies[table_name].add(parent)
+    existing, dependencies = _schema_cache.read(bind, inspect_manifest)
+    existing_set = set(existing)
 
     ordered: list[str] = []
     remaining = {name: set(deps) for name, deps in dependencies.items()}
@@ -299,8 +304,13 @@ def read_snapshot_table(
         raise ValueError("Table is not available for synchronization.")
 
     bind = db.get_bind()
-    inspector = inspect(bind)
-    if not inspector.has_table(table_name):
+    def inspect_table(inspector):
+        if not inspector.has_table(table_name):
+            return None
+        return inspector.get_pk_constraint(table_name).get("constrained_columns") or []
+
+    pk = _schema_cache.read(bind, inspect_table)
+    if pk is None:
         return {
             "table": table_name,
             "rows": [],
@@ -311,8 +321,6 @@ def read_snapshot_table(
 
     limit = max(1, min(int(limit), 500))
     offset = max(0, int(offset))
-    pk = inspector.get_pk_constraint(table_name).get("constrained_columns") or []
-
     # Names originate from SQLAlchemy inspection and table_name is also allowlisted.
     order_sql = ", ".join(f'"{name}"' for name in pk) if pk else "ctid"
     rows = db.execute(
