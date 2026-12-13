@@ -904,7 +904,7 @@ def _append_transporter_cumulative(ws, as_of, transporters, cumulative, start_ro
     ws.print_area=f"B1:{col(total_mt_col)}{grand}"
 
 
-def build_client_workbook(report_type, all_records, from_date, to_date):
+def build_client_workbook(report_type, all_records, from_date, to_date, *, output=None):
     """Return (xlsx buffer, counts).
 
     all_records must include active and cancelled rows from the first of the
@@ -934,26 +934,29 @@ def build_client_workbook(report_type, all_records, from_date, to_date):
         sample=", ".join(x.epass_no for x in material_unmapped[:5])
         raise ValueError(f"{len(material_unmapped)} E-Pass movements have unknown material grade: {sample}. Verify source before client export.")
     wb=Workbook()
-    wb.remove(wb.active)
-    wb.calculation=CalcProperties(calcMode="auto",fullCalcOnLoad=True,forceFullCalc=True)
-    if report_type=="trip":
-        _build_trip(wb,active,cancelled,from_date,to_date)
-    elif report_type=="transporter":
-        _build_transporter(wb,active,from_date,to_date,matrix,buckets)
-    elif report_type=="material":
-        _build_material(wb,active,to_date)
-    elif report_type=="destination":
-        _build_destination(wb,active,to_date,matrix,buckets)
-    elif report_type=="despatch":
-        missing=_build_captive(wb,active,to_date)
-        if missing:
-            sample=", ".join(x.epass_no for x in missing[:5])
-            raise ValueError(f"{len(missing)} movements not classified captive/non-captive: {sample}")
-    else:
-        raise ValueError("Unknown client report type")
-    _finish_client_format(wb, report_type)
-    buf=BytesIO()
-    wb.save(buf);buf.seek(0)
+    try:
+        wb.remove(wb.active)
+        wb.calculation=CalcProperties(calcMode="auto",fullCalcOnLoad=True,forceFullCalc=True)
+        if report_type=="trip":
+            _build_trip(wb,active,cancelled,from_date,to_date)
+        elif report_type=="transporter":
+            _build_transporter(wb,active,from_date,to_date,matrix,buckets)
+        elif report_type=="material":
+            _build_material(wb,active,to_date)
+        elif report_type=="destination":
+            _build_destination(wb,active,to_date,matrix,buckets)
+        elif report_type=="despatch":
+            missing=_build_captive(wb,active,to_date)
+            if missing:
+                sample=", ".join(x.epass_no for x in missing[:5])
+                raise ValueError(f"{len(missing)} movements not classified captive/non-captive: {sample}")
+        else:
+            raise ValueError("Unknown client report type")
+        _finish_client_format(wb, report_type)
+        buf=output if output is not None else BytesIO()
+        wb.save(buf);buf.seek(0)
+    finally:
+        wb.close()
     return buf, {"trips":len(active), "quantityMt":float(_sum(active)),
                  "dailyTrips":len([x for x in active if x.report_date==to_date]),
                  "dailyQuantityMt":float(_sum([x for x in active if x.report_date==to_date]))}
