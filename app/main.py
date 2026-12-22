@@ -517,9 +517,13 @@ async def lifespan(app):
             print("TIOM_DESPATCH_NOV_REPAIR_FAILED=" +
                   type(exc).__name__ + ": " + str(exc)[:280],flush=True)
 
-    historical_despatch_task = asyncio.create_task(
-        _repair_despatch_nov_source(), name="despatch-nov-verified-source-repair"
-    )
+    # Historical source repairs are maintenance work, not interactive web work.
+    # Keep them off the constrained Render web worker unless explicitly enabled.
+    historical_despatch_task = None
+    if os.getenv("TIOM_ENABLE_WEB_MAINTENANCE_JOBS", "").strip().lower() in {"1","true","yes","on"}:
+        historical_despatch_task = asyncio.create_task(
+            _repair_despatch_nov_source(), name="despatch-nov-verified-source-repair"
+        )
     async def _revalidate_confirmed_22nov_a():
         # Correct saved REVIEW rows only after comparing every movement to
         # the original SHA256-identical authorised Gmail XLSX. Never reimport.
@@ -583,11 +587,20 @@ async def lifespan(app):
     wb_source_audit_task = asyncio.create_task(
         _wb_source_readonly_audit(), name="tiom-wb-source-readonly-audit")
 
-    attendance_task = asyncio.create_task(automation_loop(), name="attendance-auto-close")
-    cloud_automation_task = asyncio.create_task(automation.automation_loop(), name="cloud-integrations")
-    wb_revalidation_task = asyncio.create_task(
-        _revalidate_confirmed_22nov_a(), name="tiom-wb-22nov-a-source-revalidation"
-    )
+    # Keep interactive HRMS capacity isolated from polling/Gmail/maintenance loops.
+    # These jobs should run in a worker/cron. Legacy behaviour remains opt-in.
+    background_jobs_enabled = os.getenv(
+        "TIOM_ENABLE_WEB_BACKGROUND_JOBS", ""
+    ).strip().lower() in {"1","true","yes","on"}
+    attendance_task = None
+    cloud_automation_task = None
+    wb_revalidation_task = None
+    if background_jobs_enabled:
+        attendance_task = asyncio.create_task(automation_loop(), name="attendance-auto-close")
+        cloud_automation_task = asyncio.create_task(automation.automation_loop(), name="cloud-integrations")
+        wb_revalidation_task = asyncio.create_task(
+            _revalidate_confirmed_22nov_a(), name="tiom-wb-22nov-a-source-revalidation"
+        )
     async def _memory_monitor():
         while True:
             log_memory("service", "periodic")
@@ -600,20 +613,15 @@ async def lifespan(app):
         memory_task.cancel()
         with suppress(asyncio.CancelledError):
             await memory_task
-        historical_despatch_task.cancel()
-        attendance_task.cancel()
-        cloud_automation_task.cancel()
-        wb_revalidation_task.cancel()
+        for task in (historical_despatch_task, attendance_task, cloud_automation_task, wb_revalidation_task):
+            if task is not None:
+                task.cancel()
         wb_internal_audit_task.cancel()
         wb_source_audit_task.cancel()
-        with suppress(asyncio.CancelledError):
-            await historical_despatch_task
-        with suppress(asyncio.CancelledError):
-            await attendance_task
-        with suppress(asyncio.CancelledError):
-            await cloud_automation_task
-        with suppress(asyncio.CancelledError):
-            await wb_revalidation_task
+        for task in (historical_despatch_task, attendance_task, cloud_automation_task, wb_revalidation_task):
+            if task is not None:
+                with suppress(asyncio.CancelledError):
+                    await task
         with suppress(asyncio.CancelledError):
             await wb_internal_audit_task
         with suppress(asyncio.CancelledError):
